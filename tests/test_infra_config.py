@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.download_data import DEFAULT_R2_PREFIX
 from src.common.config import (
     METRIC_DATA_DRIFT_PSI,
     METRIC_DATASET_DRIFT_DETECTED,
@@ -155,10 +156,11 @@ def test_docker_compose_and_spark_dockerfile_settings() -> None:
 
 def test_r2_download_configuration_and_scripts() -> None:
     env_example = (REPO_ROOT / ".env.example").read_text("utf-8")
+    assert DEFAULT_R2_PREFIX == "course-2026/archives"
+    assert f"R2_PREFIX={DEFAULT_R2_PREFIX}" in env_example.splitlines()
     for expected in (
         "R2_ACCOUNT_ID=",
         "R2_BUCKET_NAME=",
-        "R2_PREFIX=course-2026",
         "R2_STUDENT_ACCESS_KEY_ID=",
         "R2_STUDENT_SECRET_ACCESS_KEY=",
         "DATASET_DOWNLOAD_URL=",
@@ -167,10 +169,10 @@ def test_r2_download_configuration_and_scripts() -> None:
 
     compose_cfg = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text("utf-8"))
     spark_env = compose_cfg["services"]["spark-jupyter"]["environment"]
+    assert spark_env["R2_PREFIX"] == f"${{R2_PREFIX:-{DEFAULT_R2_PREFIX}}}"
     for key in (
         "R2_ACCOUNT_ID",
         "R2_BUCKET_NAME",
-        "R2_PREFIX",
         "R2_STUDENT_ACCESS_KEY_ID",
         "R2_STUDENT_SECRET_ACCESS_KEY",
         "DATASET_DOWNLOAD_URL",
