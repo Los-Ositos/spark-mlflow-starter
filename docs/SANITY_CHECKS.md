@@ -140,7 +140,7 @@ curl -fsS http://localhost:9091/metrics | grep mlops_
 
 # Postgres audit history table
 docker compose exec -T postgres psql -U mlops -d mlops_monitoring -c \
-  "SELECT batch_name, dataset_drift_detected, round(max_feature_psi::numeric, 3) AS max_psi, round(enps_missing_ratio::numeric, 3) AS enps_null, created_at FROM drift_runs ORDER BY id;"
+  "SELECT batch_name, dataset_drift_detected, round(max_feature_psi::numeric, 3) AS max_psi, round(enps_missing_ratio::numeric, 3) AS enps_null, evaluated_at FROM drift_runs ORDER BY id;"
 ```
 
 ---

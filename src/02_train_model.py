@@ -97,8 +97,8 @@ def candidates():
             method="sigmoid",
         ),
         "LogisticRegression_Contender": LogisticRegression(
-            C=0.01,
-            class_weight={0: 1.0, 1: 2.0},
+            C=0.05,
+            class_weight={0: 1.0, 1: 1.5},
             max_iter=500,
         ),
     }

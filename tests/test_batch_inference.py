@@ -174,3 +174,32 @@ def test_run_scores_t2_with_enps_nulls_without_crashing_and_preserves_raw_nulls(
     assert loaded["model_version"].iloc[0] == "2"
     # Raw enps_score NULLs MUST be preserved for Milestone 4 DQ monitoring!
     assert int(loaded["enps_score"].isna().sum()) == expected_nulls
+
+
+def test_compute_rolling_features_carries_forward_prior_history() -> None:
+    history_dates = pd.date_range("2026-06-25", periods=6, freq="D", tz="UTC")
+    history_df = pd.DataFrame(
+        {
+            "emp_id": ["EMP_0001"] * 6,
+            "event_timestamp": history_dates,
+            "daily_hours": [4.0] * 6,
+            "is_weekend_work": [0] * 6,
+            "billable_ratio": [0.5] * 6,
+        }
+    )
+    batch_df = pd.DataFrame(
+        {
+            "emp_id": ["EMP_0001"],
+            "event_timestamp": [pd.Timestamp("2026-07-01", tz="UTC")],
+            "daily_hours": [11.0],
+            "is_weekend_work": [1],
+            "billable_ratio": [1.0],
+        }
+    )
+
+    enriched = infer_mod.compute_rolling_features(batch_df, history_df=history_df)
+    assert len(enriched) == 1
+    # 7-day window on 2026-07-01 includes 6 prior days at 4.0 + today at 11.0 => 35 / 7 = 5.0
+    assert enriched.loc[0, "avg_daily_hours_7d"] == 5.0
+    assert enriched.loc[0, "overtime_days_7d"] == 1.0
+    assert enriched.loc[0, "weekend_work_days_30d"] == 1.0

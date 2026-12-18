@@ -57,54 +57,85 @@ DEFAULT_INFERENCE_FEATURES: tuple[str, ...] = (
 )
 
 
-def compute_rolling_features(df: pd.DataFrame) -> pd.DataFrame:
+def compute_rolling_features(
+    df: pd.DataFrame,
+    history_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """Compute leak-free 7d/30d behavioral rolling features per employee.
 
     Matches Milestone 1 PySpark window definitions (`rowsBetween(-6, 0)` and
     `rowsBetween(-29, 0)` partitioned by `emp_id`, ordered by `event_timestamp`)
-    while preserving the input row order and all raw monitored columns.
+    while preserving the input row order and all raw monitored columns. When
+    `history_df` is provided, rows strictly preceding the batch start are carried
+    forward so Day 1 of a short production slice uses the full 7d/30d history.
     """
     enriched = df.copy()
     enriched["_orig_order"] = np.arange(len(enriched))
-    enriched = enriched.sort_values(["emp_id", "event_timestamp"], kind="mergesort")
+    enriched["_is_target_batch"] = True
 
-    overtime_flag = (enriched["daily_hours"].fillna(0.0) > 9.0).astype(float)
-    enriched["_overtime_flag"] = overtime_flag
+    if history_df is not None and not history_df.empty and not enriched.empty:
+        batch_start = enriched["event_timestamp"].min()
+        history_cols = [
+            col
+            for col in (
+                "emp_id",
+                "event_timestamp",
+                "daily_hours",
+                "is_weekend_work",
+                "billable_ratio",
+            )
+            if col in history_df.columns
+        ]
+        prior = history_df.loc[history_df["event_timestamp"] < batch_start, history_cols].copy()
+        if not prior.empty:
+            prior["_orig_order"] = -1
+            prior["_is_target_batch"] = False
+            combined = pd.concat([prior, enriched], ignore_index=True)
+        else:
+            combined = enriched
+    else:
+        combined = enriched
 
-    grouped = enriched.groupby("emp_id", sort=False)
+    combined = combined.sort_values(["emp_id", "event_timestamp"], kind="mergesort")
 
-    enriched["avg_daily_hours_7d"] = (
+    overtime_flag = (combined["daily_hours"].fillna(0.0) > 9.0).astype(float)
+    combined["_overtime_flag"] = overtime_flag
+
+    grouped = combined.groupby("emp_id", sort=False)
+
+    combined["avg_daily_hours_7d"] = (
         grouped["daily_hours"]
         .transform(lambda s: s.rolling(window=7, min_periods=1).mean())
         .astype(float)
     )
-    enriched["avg_daily_hours_30d"] = (
+    combined["avg_daily_hours_30d"] = (
         grouped["daily_hours"]
         .transform(lambda s: s.rolling(window=30, min_periods=1).mean())
         .astype(float)
     )
-    enriched["overtime_days_7d"] = (
+    combined["overtime_days_7d"] = (
         grouped["_overtime_flag"]
         .transform(lambda s: s.rolling(window=7, min_periods=1).sum())
         .astype(float)
     )
-    enriched["weekend_work_days_30d"] = (
+    combined["weekend_work_days_30d"] = (
         grouped["is_weekend_work"]
         .transform(lambda s: s.rolling(window=30, min_periods=1).sum())
         .astype(float)
     )
-    enriched["avg_billable_ratio_30d"] = (
+    combined["avg_billable_ratio_30d"] = (
         grouped["billable_ratio"]
         .transform(lambda s: s.rolling(window=30, min_periods=1).mean())
         .astype(float)
     )
 
-    enriched = (
-        enriched.sort_values("_orig_order", kind="mergesort")
-        .drop(columns=["_orig_order", "_overtime_flag"])
+    result = (
+        combined.loc[combined["_is_target_batch"]]
+        .sort_values("_orig_order", kind="mergesort")
+        .drop(columns=["_orig_order", "_is_target_batch", "_overtime_flag"])
         .reset_index(drop=True)
     )
-    return enriched
+    return result
 
 
 def resolve_model_version(model_uri: str, tracking_uri: str) -> str:
@@ -223,6 +254,7 @@ def run(
     output_path: Path,
     batch_name: str,
     model_uri: str,
+    history_path: Path | None = None,
 ) -> pd.DataFrame:
     """Score a production batch using the @champion model from MLflow Registry."""
     settings = Settings.from_env()
@@ -230,7 +262,8 @@ def run(
 
     LOGGER.info("Reading batch %s from %s", batch_name, input_path)
     raw_df = pd.read_parquet(input_path)
-    enriched_df = compute_rolling_features(raw_df)
+    history_df = pd.read_parquet(history_path) if history_path is not None else None
+    enriched_df = compute_rolling_features(raw_df, history_df=history_df)
 
     LOGGER.info("Loading model strictly from MLflow Registry URI: %s", model_uri)
     model_version = resolve_model_version(model_uri, settings.mlflow_tracking_uri)
@@ -287,6 +320,12 @@ def parse_args() -> argparse.Namespace:
         default=default_uri,
         help=f"MLflow Model Registry URI (default: {default_uri}).",
     )
+    parser.add_argument(
+        "--history",
+        type=Path,
+        default=None,
+        help="Optional prior-period Parquet to warm up 7d/30d rolling windows.",
+    )
     return parser.parse_args()
 
 
@@ -301,4 +340,5 @@ if __name__ == "__main__":
         output_path=args.output,
         batch_name=args.batch_name,
         model_uri=args.model_uri,
+        history_path=args.history,
     )

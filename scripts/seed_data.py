@@ -527,23 +527,21 @@ def _build_panel_from_landing(landing_dir: Path, rng: np.random.Generator) -> pd
             by="emp_id",
             direction="backward",
         ).drop(columns=["survey_date"])
-        # Backfill initial days before Wave 1 per employee, then neutral defaults
+        # Keep only survey answers available at or before each snapshot (no future bfill).
         panel = panel.sort_values(["emp_id", "snapshot_dt"])
-        panel[survey_cols] = panel.groupby("emp_id")[survey_cols].bfill()
     else:
         for col in survey_cols:
             panel[col] = np.nan
 
     defaults = {
-        "enps_score": 7.0,
-        "work_life_balance": 3.5,
-        "compensation_fairness": 3.2,
-        "manager_support": 3.5,
-        "career_growth": 3.4,
+        "enps_score": 5.0,
+        "work_life_balance": 3.0,
+        "compensation_fairness": 3.0,
+        "manager_support": 3.0,
+        "career_growth": 3.0,
     }
     for col, fallback in defaults.items():
-        col_median = panel[col].median()
-        panel[col] = panel[col].fillna(col_median if pd.notna(col_median) else fallback)
+        panel[col] = panel[col].fillna(fallback)
 
     days_to_term = (panel["final_term_dt"] - panel["snapshot_dt"]).dt.days
     panel[TARGET_COLUMN] = (
