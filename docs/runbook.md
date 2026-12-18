@@ -103,4 +103,12 @@ make lint
 docker compose logs -f grafana mlflow
 ```
 
-<!-- TODO (Student): Add notes on any port conflicts, Feast S3 registry debugging, or Grafana alert reload steps you encountered. -->
+### Troubleshooting Notes (Observed During Local Setup)
+
+- **macOS Port `5000` Conflict (`MLflow` vs. AirPlay Receiver):** On macOS, `ControlCenter` (AirPlay Receiver) often binds port `5000`, causing `make up` to fail with `bind: address already in use` or returning HTTP `403`. Either disable AirPlay Receiver in macOS System Settings or set `MLFLOW_PORT=5001` in `.env` (with `localhost:5001,127.0.0.1:5001` allowed in `MLFLOW_SERVER_ALLOWED_HOSTS` in `docker-compose.yml`). Inside the Docker network, `spark-jupyter` still reaches MLflow at `http://mlflow:5000`.
+- **Port Conflicts (`POSTGRES_PORT`):** If a local PostgreSQL instance already binds host port `5432`, set `POSTGRES_PORT=5433` in `.env`. Containers inside `mlops-net` (`spark-jupyter`, `mlflow`, `grafana`) still connect to `postgres:5432` internally; host-side CLI commands should use `localhost:5433`.
+- **Cloudflare R2 Credentials Hygiene:** Keep `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_STUDENT_ACCESS_KEY_ID`, and `R2_STUDENT_SECRET_ACCESS_KEY` strictly in local `.env` (gitignored) and never commit populated values to `.env.example` (otherwise CI `gitleaks` and `test_r2_download_configuration_and_scripts` fail).
+- **Grafana Alerts & Prometheus Scrape Cadence:** Prometheus scrapes Pushgateway every `5s` (`infra/prometheus/prometheus.yml`) and Grafana evaluates provisioned alert rules every `10s` (`infra/grafana/provisioning/alerting/drift_alerts.yml`). Wait ~15 seconds after `make monitor` before refreshing `http://localhost:3000/alerting/list` or checking raw Pushgateway metrics:
+  ```bash
+  curl -fsS http://localhost:9091/metrics | grep mlops_
+  ```
