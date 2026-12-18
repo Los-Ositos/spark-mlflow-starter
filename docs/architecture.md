@@ -56,7 +56,9 @@ Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../not
 | Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Logistic Regression (Baseline) | `2026-05-15` | `0.8559` | `0.1517` | `736,000` (`TP=114, FP=373`) | No |
-| LightGBM (Challenger) | `2026-05-15` | `0.8240` | `0.1669` | `1,127,000` (`TP=101, FP=93`) | **Yes (`v1`)** |
+| LightGBM (Initial Champion `v1`) | `2026-05-15` | `0.8240` | `0.1669` | `1,127,000` (`TP=101, FP=93`) | Superseded |
+| HistGradientBoosting (Contender) | `2026-05-15` | `0.8111` | `0.1682` | `1,163,000` (`TP=99, FP=62`) | No |
+| **LightGBM_Contender (`n_estimators=150`)** | `2026-05-15` | `0.8166` | **`0.2524`** | **`1,898,000` (`TP=158, FP=78`)** | **Yes (`v3`)** |
 
 - **Promotion Gate Logic:** Candidate models are compared by validation `business_profit_eur = (TP * 13_000) - (FP * 2_000)`. `MlflowClient().get_model_version_by_alias("corptech_employee_churn", "champion")` checks for an existing `@champion`: if absent (`RESOURCE_DOES_NOT_EXIST`), the best candidate is registered and assigned `@champion`; if present, a challenger replaces `@champion` only when its `business_profit_eur` strictly exceeds the current champion's logged profit.
 - **Observed Gate Behaviour:** The first run registered LightGBM as `@champion` v1. A later re-run of `src/02_train_model.py` produced the same validation profit (`€1,127,000`), so the gate kept v1 instead of registering a new version (a tie is not a strict improvement).
@@ -76,15 +78,15 @@ Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../not
 
 ### Observed End-to-End Batch Comparison (`T0` Reference vs. Scored `T1_normal` & `T2_drift`)
 
-*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v1: `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
+*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v3 (`LightGBM_Contender`): `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
 
 | Batch | Dataset Drift Detected | Drifted Features Share | `daily_hours` PSI | Prediction Drift PSI | `enps_score` Missing Ratio | Mean `daily_hours` | Mean Predicted Churn Prob |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0333` | `0.000` (`0.0%`) | `5.28` | `0.0061` |
-| `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.1008` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0066` |
+| `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0324` | `0.000` (`0.0%`) | `5.28` | `0.0046` |
+| `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.1227` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0043` |
 
 ### Root-Cause Diagnosis & Remediation Plan
-1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn/LightGBM pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently shifting predictions (`mean_proba`: `0.0061 -> 0.0066`, `positive_rate`: `0.23% -> 0.38%`, `prediction_proba` PSI = `0.1008`).
+1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn/LightGBM pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently shifting predictions (`positive_rate`: `0.19% -> 0.22%`, `prediction_proba` PSI = `0.1227`).
 2. **Root Causes Identified on `T2_drift`:**
    - **Severe Covariate Shift (`daily_hours` PSI = `4.4115`, mean `5.28 -> 7.40`, `+40%`):** Indicates either an operational overtime surge or an upstream timesheet unit/aggregation bug (e.g. duplicate entries not deduplicated before feature build).
    - **Upstream Data-Quality Regression (`enps_score` `15.0%` / `3,117` NULLs vs. `0.0%` baseline):** Indicates a broken pulse-survey ingestion or join pipeline dropping eNPS records.

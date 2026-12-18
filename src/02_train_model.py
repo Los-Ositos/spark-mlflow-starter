@@ -10,7 +10,9 @@ import numpy as np
 import pandas as pd
 from feast import FeatureStore
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.impute import SimpleImputer
+from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import FixedThresholdClassifier
@@ -78,7 +80,51 @@ def candidates():
             verbosity=-1,
             importance_type="gain",
         ),
+        "LightGBM_Contender": LGBMClassifier(
+            n_estimators=150,
+            learning_rate=0.05,
+            num_leaves=15,
+            min_child_samples=150,
+            random_state=42,
+            n_jobs=2,
+            verbosity=-1,
+            importance_type="gain",
+        ),
+        "HistGradientBoosting": HistGradientBoostingClassifier(
+            max_iter=150,
+            learning_rate=0.05,
+            max_leaf_nodes=15,
+            min_samples_leaf=100,
+            l2_regularization=5.0,
+            random_state=42,
+        ),
     }
+
+
+def _feature_importance(fitted, transform, x_valid, y_valid):
+    """Compute top-15 feature importances for linear, tree, or HistGB models."""
+    feature_names = transform.get_feature_names_out()
+    if hasattr(fitted, "coef_"):
+        weights = np.abs(fitted.coef_[0])
+        xlabel = "Absolute coefficient"
+    elif hasattr(fitted, "feature_importances_"):
+        weights = fitted.feature_importances_
+        xlabel = "Split gain"
+    else:
+        sample_n = min(len(x_valid), 5000)
+        x_t = transform.transform(x_valid.iloc[:sample_n])
+        perm = permutation_importance(
+            fitted,
+            x_t,
+            y_valid.iloc[:sample_n],
+            scoring="roc_auc",
+            n_repeats=3,
+            random_state=42,
+            n_jobs=2,
+        )
+        weights = np.maximum(perm.importances_mean, 0.0)
+        xlabel = "Permutation ROC-AUC importance"
+    return pd.Series(weights, index=feature_names).nlargest(15), xlabel
 
 
 def experiment(name, estimator, train, valid, cutoff_date):
@@ -125,13 +171,10 @@ def experiment(name, estimator, train, valid, cutoff_date):
         )
         mlflow.log_metrics(metrics)
         fitted = model[-1].estimator_
-        weights = (
-            np.abs(fitted.coef_[0]) if hasattr(fitted, "coef_") else fitted.feature_importances_
-        )
-        importance = pd.Series(weights, index=transform.get_feature_names_out()).nlargest(15)
+        importance, xlabel = _feature_importance(fitted, transform, x, y)
         fig, ax = plt.subplots(figsize=(9, 6), layout="constrained")
         importance.sort_values().plot.barh(ax=ax, title=name, color="#247878")
-        ax.set_xlabel("Absolute coefficient" if hasattr(fitted, "coef_") else "Split gain")
+        ax.set_xlabel(xlabel)
         mlflow.log_figure(fig, "feature_importance.png")
         plt.close(fig)
         info = mlflow.sklearn.log_model(

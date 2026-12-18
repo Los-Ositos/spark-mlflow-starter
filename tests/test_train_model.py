@@ -63,9 +63,11 @@ def _make_training_frame(n_rows: int = 400, seed: int = 42) -> pd.DataFrame:
 
 def test_candidates_include_two_distinct_model_families() -> None:
     models = train_mod.candidates()
-    assert len(models) >= 2
+    assert len(models) >= 3
     assert "LogisticRegression" in models
     assert "LightGBM" in models
+    assert "LightGBM_Contender" in models
+    assert "HistGradientBoosting" in models
 
 
 def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> None:
