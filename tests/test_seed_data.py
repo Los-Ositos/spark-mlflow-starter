@@ -146,6 +146,47 @@ def test_from_landing_handles_empty_last_promotion_date(
     assert (df_t0["months_since_promotion"] >= 0).all()
 
 
+def test_from_landing_does_not_backfill_future_surveys(
+    tmp_path: Path, sample_landing_dir: Path
+) -> None:
+    landing_copy = tmp_path / "landing_survey_leak"
+    shutil.copytree(sample_landing_dir, landing_copy)
+
+    # Move EMP_0001's earliest survey to 2026-02-10 with a distinct score of 1.0
+    survey_root = landing_copy / "employee_surveys"
+    for p in survey_root.glob("date=*/part-*.jsonl"):
+        p.unlink()
+    for d in survey_root.glob("date=*"):
+        d.rmdir()
+    wave_dir = survey_root / "date=2026-02-10"
+    wave_dir.mkdir(parents=True)
+    record = {
+        "survey_id": "SRV_LATE",
+        "emp_id": "EMP_0001",
+        "submitted_at": "2026-02-10T10:00:00Z",
+        "enps_score": 1.0,
+        "answers": [
+            {"question_id": "Q01", "score": 1.0},
+            {"question_id": "Q02", "score": 1.0},
+            {"question_id": "Q03", "score": 1.0},
+            {"question_id": "Q04", "score": 1.0},
+            {"question_id": "Q05", "score": 1.0},
+        ],
+    }
+    (wave_dir / "part-000.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    generate_datasets(output_dir=out_dir, from_landing=landing_copy, seed=42)
+    df_t0 = pd.read_parquet(out_dir / "raw_T0_train.parquet")
+    emp1 = df_t0[df_t0["emp_id"] == "EMP_0001"].sort_values("event_timestamp")
+    before_survey = emp1[emp1["event_timestamp"] < pd.Timestamp("2026-02-10", tz="UTC")]
+    after_survey = emp1[emp1["event_timestamp"] >= pd.Timestamp("2026-02-10", tz="UTC")]
+
+    assert not before_survey.empty
+    assert (before_survey["enps_score"] == 5.0).all()  # neutral pre-Wave-1 default, not 1.0
+    assert (after_survey["enps_score"] == 1.0).all()
+
+
 def test_default_seed_uses_existing_local_landing_dir(
     tmp_path: Path, sample_landing_dir: Path
 ) -> None:
