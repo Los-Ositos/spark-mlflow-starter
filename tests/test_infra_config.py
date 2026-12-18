@@ -120,26 +120,35 @@ def test_rolling_features_observe_employee_and_time_boundaries() -> None:
     assert by_day["A", 31].avg_billable_ratio_30d == 0.5
 
 
-def test_training_split_keeps_cutoff_in_validation(tmp_path: Path) -> None:
+def test_training_split_keeps_cutoff_in_validation_and_embargoes_label_horizon(
+    tmp_path: Path,
+) -> None:
     training = importlib.import_module("src.02_train_model")
     path = tmp_path / "training.parquet"
     spine = pd.DataFrame(
         {
-            "emp_id": ["A", "A", "B"],
-            "event_timestamp": pd.to_datetime(["2026-05-15", "2026-05-14", "2026-05-16"], utc=True),
-            training.TARGET: [1, 0, 0],
+            "emp_id": ["A", "A", "B", "B", "C"],
+            "event_timestamp": pd.to_datetime(
+                ["2026-05-15", "2026-05-14", "2026-05-16", "2026-04-15", "2026-04-14"], utc=True
+            ),
+            training.TARGET: [1, 0, 0, 1, 0],
         }
     )
     spine.to_parquet(path, index=False)
     with patch.object(training, "FeatureStore") as store:
         lookup = store.return_value.get_historical_features
-        lookup.return_value.to_df.return_value = spine.assign(avg_daily_hours_7d=[8.0, 6.0, 7.0])
+        lookup.return_value.to_df.return_value = spine.assign(
+            avg_daily_hours_7d=[8.0, 6.0, 7.0, 5.0, 4.0]
+        )
         train, valid = training.temporal_split(path, tmp_path, "2026-05-15")
+        no_embargo, _ = training.temporal_split(path, tmp_path, "2026-05-15", embargo_days=0)
 
     pd.testing.assert_frame_equal(lookup.call_args.kwargs["entity_df"], spine)
-    assert train["avg_daily_hours_7d"].tolist() == [6.0]
+    # 04-15 .. 05-14 labels look past the cutoff, so they are dropped from training.
+    assert train["avg_daily_hours_7d"].tolist() == [4.0]
     assert valid["avg_daily_hours_7d"].tolist() == [8.0, 7.0]
     assert valid[training.TARGET].tolist() == [1, 0]
+    assert sorted(no_embargo["avg_daily_hours_7d"].tolist()) == [4.0, 5.0, 6.0]
 
 
 def test_docker_compose_and_spark_dockerfile_settings() -> None:

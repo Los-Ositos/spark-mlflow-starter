@@ -25,9 +25,11 @@ RETENTION_SAVINGS_EUR = 13_000.0
 INTERVENTION_COST_EUR = 2_000.0
 # Break-even probability for unweighted models, fixed before seeing validation labels.
 THRESHOLD = INTERVENTION_COST_EUR / (INTERVENTION_COST_EUR + RETENTION_SAVINGS_EUR)
+# The label looks 30 days ahead, so train rows this close to the cutoff see validation outcomes.
+LABEL_HORIZON_DAYS = 30
 
 
-def temporal_split(entity_input, feast_repo, cutoff_date):
+def temporal_split(entity_input, feast_repo, cutoff_date, embargo_days=LABEL_HORIZON_DAYS):
     keys = ["emp_id", "event_timestamp"]
     spine = pd.read_parquet(entity_input, columns=[*keys, TARGET])
     store = FeatureStore(repo_path=str(feast_repo))
@@ -51,8 +53,11 @@ def temporal_split(entity_input, feast_repo, cutoff_date):
     )
     if data["avg_daily_hours_7d"].isna().any():
         raise ValueError("Missing historical feature rows")
-    before = data.event_timestamp < pd.Timestamp(cutoff_date, tz="UTC")
-    train, valid = data[before], data[~before]
+    cutoff = pd.Timestamp(cutoff_date, tz="UTC")
+    train_end = cutoff - pd.Timedelta(days=embargo_days)
+    train = data[data.event_timestamp < train_end]
+    valid = data[data.event_timestamp >= cutoff]
+    print(f"train < {train_end.date()} ({embargo_days}-day embargo), valid >= {cutoff.date()}")
     for name, split in [("train", train), ("validation", valid)]:
         print(name, len(split), "positives", split[TARGET].sum())
     return train, valid
@@ -113,6 +118,7 @@ def experiment(name, estimator, train, valid, cutoff_date):
                 **estimator.get_params(),
                 "features": FEATURES,
                 "cutoff_date": cutoff_date,
+                "train_last_day": str(train.event_timestamp.max().date()),
                 "threshold": THRESHOLD,
                 "family": name,
             }
@@ -149,8 +155,9 @@ def run(
     model_name: str,
     champion_alias: str,
     cutoff_date: str,
+    embargo_days: int = LABEL_HORIZON_DAYS,
 ) -> None:
-    train, valid = temporal_split(entity_input, feast_repo, cutoff_date)
+    train, valid = temporal_split(entity_input, feast_repo, cutoff_date, embargo_days)
     import mlflow
     from mlflow import MlflowClient
     from mlflow.exceptions import MlflowException
@@ -215,6 +222,13 @@ def parse_args() -> argparse.Namespace:
         default="2026-05-15",
         help="Temporal train/validation cutoff date YYYY-MM-DD (default: 2026-05-15).",
     )
+    parser.add_argument(
+        "--embargo-days",
+        type=int,
+        default=LABEL_HORIZON_DAYS,
+        help="Days dropped before the cutoff so train labels never peek into validation "
+        f"(default: {LABEL_HORIZON_DAYS}, the label horizon).",
+    )
     return parser.parse_args()
 
 
@@ -227,4 +241,5 @@ if __name__ == "__main__":
         model_name=args.model_name,
         champion_alias=args.champion_alias,
         cutoff_date=args.cutoff_date,
+        embargo_days=args.embargo_days,
     )

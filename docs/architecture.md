@@ -50,6 +50,7 @@ flowchart LR
 Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) and productionized in [`src/02_train_model.py`](../src/02_train_model.py) using a strict chronological split (`cutoff_date = 2026-05-15`) over `211,051` Feast-joined rows:
 - **Train (`event_timestamp < 2026-05-15`):** `158,434` rows, `2,246` positives (`1.42%`)
 - **Validation (`event_timestamp >= 2026-05-15`):** `52,617` rows, `1,016` positives (`1.93%`)
+- **Label Embargo (30 days):** `churned_within_30d` looks 30 days ahead, so a train row from `2026-05-01` would already "know" departures that happen inside the validation window. `temporal_split()` therefore drops the 30 days before the cutoff from training (train uses `event_timestamp < 2026-04-15`, validation stays `>= 2026-05-15`; override with `--embargo-days`). *The row counts and metrics below come from the run before the embargo was added and must be refreshed with `make train`.*
 - **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (`0.1333` break-even probability for retention intervention).
 
 | Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
