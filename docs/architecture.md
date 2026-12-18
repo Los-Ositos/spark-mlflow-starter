@@ -58,6 +58,7 @@ Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../not
 | LightGBM (Challenger) | `2026-05-15` | `0.8240` | `0.1669` | `1,127,000` (`TP=101, FP=93`) | **Yes (`v1`)** |
 
 - **Promotion Gate Logic:** Candidate models are compared by validation `business_profit_eur = (TP * 13_000) - (FP * 2_000)`. `MlflowClient().get_model_version_by_alias("corptech_employee_churn", "champion")` checks for an existing `@champion`: if absent (`RESOURCE_DOES_NOT_EXIST`), the best candidate is registered and assigned `@champion`; if present, a challenger replaces `@champion` only when its `business_profit_eur` strictly exceeds the current champion's logged profit.
+- **Observed Gate Behaviour:** The first run registered LightGBM as `@champion` v1. A later re-run of `src/02_train_model.py` produced the same validation profit (`€1,127,000`), so the gate kept v1 instead of registering a new version (a tie is not a strict improvement).
 
 ---
 
