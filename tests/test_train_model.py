@@ -66,8 +66,8 @@ def test_candidates_include_two_distinct_model_families() -> None:
     assert len(models) >= 3
     assert "LogisticRegression" in models
     assert "LightGBM" in models
-    assert "LightGBM_Contender" in models
-    assert "HistGradientBoosting" in models
+    assert "LightGBM_Calibrated" in models
+    assert "LogisticRegression_Contender" in models
 
 
 def test_outreach_allows_contact_on_day_30_and_uses_that_days_label() -> None:
@@ -227,3 +227,41 @@ def test_promotion_gate_rescores_existing_champion(
     else:
         mock_reg.assert_not_called()
         fake_client.set_registered_model_alias.assert_not_called()
+
+
+def test_promotion_gate_registers_champion_when_alias_missing_on_existing_model(
+    tmp_path: Path,
+) -> None:
+    from mlflow.protos.databricks_pb2 import INVALID_PARAMETER_VALUE
+
+    fake_client = MagicMock()
+    fake_client.get_model_version_by_alias.side_effect = MlflowException(
+        "Registered model alias champion not found.", error_code=INVALID_PARAMETER_VALUE
+    )
+
+    with (
+        patch.object(train_mod, "temporal_split", return_value=(MagicMock(), MagicMock())),
+        patch.object(train_mod, "candidates", return_value={"LR": object()}),
+        patch.object(
+            train_mod,
+            "experiment",
+            return_value={"family": "LR", "business_profit_eur": 1_258_000.0, "uri": "models:/m1"},
+        ),
+        patch("mlflow.set_tracking_uri"),
+        patch("mlflow.set_experiment"),
+        patch("mlflow.register_model", return_value=SimpleNamespace(version="4")) as mock_reg,
+        patch("mlflow.MlflowClient", return_value=fake_client),
+    ):
+        train_mod.run(
+            entity_input=tmp_path / "t0.parquet",
+            feast_repo=tmp_path,
+            experiment_name="exp",
+            model_name="corptech_employee_churn",
+            champion_alias="champion",
+            cutoff_date="2026-05-15",
+        )
+
+    mock_reg.assert_called_once_with("models:/m1", "corptech_employee_churn")
+    fake_client.set_registered_model_alias.assert_called_once_with(
+        "corptech_employee_churn", "champion", "4"
+    )

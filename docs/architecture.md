@@ -47,7 +47,7 @@ flowchart LR
 
 ## 3. Experiment Comparison & Champion Promotion Policy (Milestone 2)
 
-[`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) compares Logistic Regression and LightGBM. [`src/02_train_model.py`](../src/02_train_model.py) also evaluates the LightGBM contender and histogram gradient boosting. The default chronological split over `211,051` Feast-joined rows uses a May 15 validation cutoff and a 30-day label embargo.
+[`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) compares Logistic Regression and LightGBM. [`src/02_train_model.py`](../src/02_train_model.py) also evaluates a calibrated LightGBM and a regularized, class-weighted Logistic Regression contender. The default chronological split over `211,051` Feast-joined rows uses a May 15 validation cutoff and a 30-day label embargo.
 
 - **Training (`event_timestamp < 2026-04-15`)** contains `123,943` rows and `1,509` positive rows.
 - **Validation (`event_timestamp >= 2026-05-15`)** contains `52,617` rows and `1,016` positive rows across `50` employees.
@@ -56,16 +56,18 @@ flowchart LR
 
 The outreach simulation starts with no prior contacts. It processes alerts in timestamp order per employee and accepts a new contact once 30 days have elapsed since the last contact. Each accepted alert uses its own `churned_within_30d` label. `business_profit_eur` credits €13,000 for each true-positive contact and deducts €2,000 for each false-positive contact. MLflow logs `outreach_tp`, `outreach_fp`, and `outreach_cooldown_days` alongside the daily ROC-AUC and F1. `employee_day_profit_eur` records the historical daily calculation for comparison.
 
-The champion gate scores the registered incumbent on the same validation rows as the challengers and applies the same outreach policy. The best challenger replaces it only on a strict improvement in outreach profit. The first run with an empty registry assigns the best candidate to `@champion`.
+The champion gate scores the registered incumbent on the same validation rows as the challengers and applies the same outreach policy. The best challenger replaces it only on a strict improvement in outreach profit. When `@champion` is absent, training registers the best candidate and assigns the alias.
 
-The prior model comparison used employee-day profit and preceded the training embargo. The figures below document those runs. Replaying v1 on the same validation rows with the 30-day outreach policy gives 14 true-positive contacts, 5 false-positive contacts, and €172,000 of modeled profit.
+The comparison below used the 30-day label embargo and employee-day profit. The uncalibrated LightGBM baseline produced no true-positive employee-days, while the regularized Logistic Regression contender earned the highest employee-day profit and was promoted to v4 under that policy.
 
-| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Employee-Day Profit (EUR) | Promoted to `@champion`? |
+| Model | Temporal Split Cutoff (30d Embargo) | Validation ROC-AUC | Validation F1 | Employee-Day Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression (Baseline) | `2026-05-15` | `0.8559` | `0.1517` | `736,000` (`TP=114, FP=373`) | No |
-| LightGBM (Initial Champion `v1`) | `2026-05-15` | `0.8240` | `0.1669` | `1,127,000` (`TP=101, FP=93`) | Superseded |
-| HistGradientBoosting (Contender) | `2026-05-15` | `0.8111` | `0.1682` | `1,163,000` (`TP=99, FP=62`) | No |
-| **LightGBM_Contender (`n_estimators=150`)** | `2026-05-15` | `0.8166` | **`0.2524`** | **`1,898,000` (`TP=158, FP=78`)** | **Yes (`v3`)** |
+| Logistic Regression (Baseline) | `2026-05-15` | `0.8497` | `0.1256` | `567,000` (`TP=87, FP=282`) | No |
+| LightGBM (Uncalibrated Baseline) | `2026-05-15` | `0.7675` | `0.0000` | `-164,000` (`TP=0, FP=82`) | No |
+| LightGBM_Calibrated (`max_depth=2`, `cv=3`) | `2026-05-15` | `0.8097` | `0.1035` | `495,000` (`TP=65, FP=175`) | No |
+| **LogisticRegression_Contender (`C=0.01`, `w=2.0`)** | `2026-05-15` | **`0.8510`** | **`0.2185`** | **`1,258,000` (`TP=234, FP=892`)** | **Yes (`v4`)** |
+
+Replaying the earlier v1 model on the same validation rows under the 30-day outreach policy gives 14 true-positive contacts, 5 false-positive contacts, and €172,000 of modeled profit.
 
 ---
 
@@ -82,15 +84,15 @@ The prior model comparison used employee-day profit and preceded the training em
 
 ### Observed End-to-End Batch Comparison (`T0` Reference vs. Scored `T1_normal` & `T2_drift`)
 
-*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v3 (`LightGBM_Contender`): `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
+*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v4 (`LogisticRegression_Contender`): `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
 
 | Batch | Dataset Drift Detected | Drifted Features Share | `daily_hours` PSI | Prediction Drift PSI | `enps_score` Missing Ratio | Mean `daily_hours` | Mean Predicted Churn Prob |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0324` | `0.000` (`0.0%`) | `5.28` | `0.0046` |
-| `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.1227` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0043` |
+| `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0070` | `0.000` (`0.0%`) | `5.28` | `0.0190` |
+| `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.0659` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0332` |
 
 ### Root-Cause Diagnosis & Remediation Plan
-1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn/LightGBM pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently shifting predictions (`positive_rate`: `0.19% -> 0.22%`, `prediction_proba` PSI = `0.1227`).
+1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently inflating predicted churn (`mean_proba`: `0.0190 -> 0.0332`, `positive_rate`: `1.71% -> 4.74%`, `prediction_proba` PSI = `0.0659` vs `0.0070` on `T1_normal`).
 2. **Root Causes Identified on `T2_drift`:**
    - **Severe Covariate Shift (`daily_hours` PSI = `4.4115`, mean `5.28 -> 7.40`, `+40%`):** Indicates either an operational overtime surge or an upstream timesheet unit/aggregation bug (e.g. duplicate entries not deduplicated before feature build).
    - **Upstream Data-Quality Regression (`enps_score` `15.0%` / `3,117` NULLs vs. `0.0%` baseline):** Indicates a broken pulse-survey ingestion or join pipeline dropping eNPS records.

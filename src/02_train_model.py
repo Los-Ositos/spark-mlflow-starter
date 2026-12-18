@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from feast import FeatureStore
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
@@ -81,23 +81,25 @@ def candidates():
             verbosity=-1,
             importance_type="gain",
         ),
-        "LightGBM_Contender": LGBMClassifier(
-            n_estimators=150,
-            learning_rate=0.05,
-            num_leaves=15,
-            min_child_samples=150,
-            random_state=42,
-            n_jobs=2,
-            verbosity=-1,
-            importance_type="gain",
+        "LightGBM_Calibrated": CalibratedClassifierCV(
+            LGBMClassifier(
+                n_estimators=120,
+                learning_rate=0.04,
+                max_depth=2,
+                num_leaves=4,
+                min_child_samples=400,
+                reg_lambda=20.0,
+                random_state=42,
+                n_jobs=2,
+                verbosity=-1,
+            ),
+            cv=3,
+            method="sigmoid",
         ),
-        "HistGradientBoosting": HistGradientBoostingClassifier(
-            max_iter=150,
-            learning_rate=0.05,
-            max_leaf_nodes=15,
-            min_samples_leaf=100,
-            l2_regularization=5.0,
-            random_state=42,
+        "LogisticRegression_Contender": LogisticRegression(
+            C=0.01,
+            class_weight={0: 1.0, 1: 2.0},
+            max_iter=500,
         ),
     }
 
@@ -247,7 +249,10 @@ def run(
     try:
         current = client.get_model_version_by_alias(model_name, champion_alias)
     except MlflowException as exc:
-        if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
+        is_missing_alias = (
+            exc.error_code == "INVALID_PARAMETER_VALUE" and "alias" in str(exc).lower()
+        )
+        if exc.error_code != "RESOURCE_DOES_NOT_EXIST" and not is_missing_alias:
             raise
     else:
         incumbent = mlflow.sklearn.load_model(f"models:/{model_name}/{current.version}")
