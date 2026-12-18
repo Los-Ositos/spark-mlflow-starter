@@ -101,10 +101,18 @@ The comparison below used the 30-day label embargo and the 30-day outreach coold
 
 ### Grafana Dashboard Screenshots
 
-- **Drift & Data Quality Monitor (`T1_normal` = `STABLE` vs. `T2_drift` = `DRIFT ALERT` & `15%` `enps_score` NULLs):**
+- **`T1_normal` Alone — Drift & Data Quality Monitor (`T1_normal` = `STABLE`, `0%` `enps_score` missing, `v6`):**
+
+  ![Grafana T1 Normal Dashboard](images/grafana_t1_normal_dashboard.png)
+
+- **`T1_normal` Alone — Grafana Alert Rules (`2 normal`, `0 firing`):**
+
+  ![Grafana T1 Alert Rules Normal](images/grafana_t1_alerts_normal.png)
+
+- **After `T2_drift` — Drift & Data Quality Monitor (`T1_normal` = `STABLE` vs. `T2_drift` = `DRIFT ALERT` & `15.0%` `enps_score` NULLs, `v6`):**
 
   ![Grafana Drift & Data Quality Dashboard](images/grafana_drift_dashboard.png)
 
-- **Grafana Alert Rules (`Dataset Drift Detected` & `Upstream eNPS Missing Values Spike` — `2 firing`):**
+- **After `T2_drift` — Grafana Alert Rules (`Dataset Drift Detected` & `Upstream eNPS Missing Values Spike` — `2 firing`):**
 
   ![Grafana Alert Rules Firing](images/grafana_alert_rules_firing.png)
