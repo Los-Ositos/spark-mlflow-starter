@@ -47,18 +47,18 @@ flowchart LR
 
 ## 3. Experiment Comparison & Champion Promotion Policy (Milestone 2)
 
-Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) and productionized in [`src/02_train_model.py`](../src/02_train_model.py) using a strict chronological split (`cutoff_date = 2026-05-15`) over `211,051` Feast-joined rows:
-- **Train (`event_timestamp < 2026-05-15`):** `158,434` rows, `2,246` positives (`1.42%`)
+Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) and productionized in [`src/02_train_model.py`](../src/02_train_model.py) using a strict chronological split (`cutoff_date = 2026-05-15`) with a **30-day label-horizon embargo** (`--embargo-days 30`) over `211,051` Feast-joined rows:
+- **Train (`event_timestamp < 2026-04-15`, 30-day embargo):** `123,943` rows, `1,509` positives (`1.22%`)
 - **Validation (`event_timestamp >= 2026-05-15`):** `52,617` rows, `1,016` positives (`1.93%`)
-- **Label Embargo (30 days):** `churned_within_30d` looks 30 days ahead, so a train row from `2026-05-01` would already "know" departures that happen inside the validation window. `temporal_split()` therefore drops the 30 days before the cutoff from training (train uses `event_timestamp < 2026-04-15`, validation stays `>= 2026-05-15`; override with `--embargo-days`). *The row counts and metrics below come from the run before the embargo was added and must be refreshed with `make train`.*
+- **Why the 30-Day Embargo Matters:** `churned_within_30d` looks 30 days ahead, so a train row from `2026-05-01` would already "know" departures happening inside the validation window. `temporal_split()` drops the 30 days prior to `cutoff_date` from training. Under this strict leak-free split, uncalibrated trees (`LightGBM`) overfit early-period churners (`TP = 0`), whereas strong L2 regularization + prior-shift calibration (`LogisticRegression_Contender` with `C=0.01`, `class_weight={0: 1.0, 1: 2.0}`) generalizes cleanly (`ROC-AUC = 0.8510`, `EUR 1,258,000` validation profit).
 - **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (`0.1333` break-even probability for retention intervention).
 
-| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
+| Model | Temporal Split Cutoff (30d Embargo) | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression (Baseline) | `2026-05-15` | `0.8559` | `0.1517` | `736,000` (`TP=114, FP=373`) | No |
-| LightGBM (Initial Champion `v1`) | `2026-05-15` | `0.8240` | `0.1669` | `1,127,000` (`TP=101, FP=93`) | Superseded |
-| HistGradientBoosting (Contender) | `2026-05-15` | `0.8111` | `0.1682` | `1,163,000` (`TP=99, FP=62`) | No |
-| **LightGBM_Contender (`n_estimators=150`)** | `2026-05-15` | `0.8166` | **`0.2524`** | **`1,898,000` (`TP=158, FP=78`)** | **Yes (`v3`)** |
+| Logistic Regression (Baseline) | `2026-05-15` | `0.8497` | `0.1256` | `567,000` (`TP=87, FP=282`) | No |
+| LightGBM (Uncalibrated Baseline) | `2026-05-15` | `0.7675` | `0.0000` | `-164,000` (`TP=0, FP=82`) | No |
+| LightGBM_Calibrated (`max_depth=2`, `cv=3`) | `2026-05-15` | `0.8097` | `0.1035` | `495,000` (`TP=65, FP=175`) | No |
+| **LogisticRegression_Contender (`C=0.01`, `w=2.0`)** | `2026-05-15` | **`0.8510`** | **`0.2185`** | **`1,258,000` (`TP=234, FP=892`)** | **Yes (`v4`)** |
 
 - **Promotion Gate Logic:** Candidate models are compared by validation `business_profit_eur = (TP * 13_000) - (FP * 2_000)`. `MlflowClient().get_model_version_by_alias("corptech_employee_churn", "champion")` checks for an existing `@champion`: if absent (`RESOURCE_DOES_NOT_EXIST`), the best candidate is registered and assigned `@champion`; if present, a challenger replaces `@champion` only when its `business_profit_eur` strictly exceeds the current champion's logged profit.
 - **Observed Gate Behaviour:** The first run registered LightGBM as `@champion` v1. A later re-run of `src/02_train_model.py` produced the same validation profit (`€1,127,000`), so the gate kept v1 instead of registering a new version (a tie is not a strict improvement).
@@ -78,15 +78,15 @@ Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../not
 
 ### Observed End-to-End Batch Comparison (`T0` Reference vs. Scored `T1_normal` & `T2_drift`)
 
-*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v3 (`LightGBM_Contender`): `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
+*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v4 (`LogisticRegression_Contender`): `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
 
 | Batch | Dataset Drift Detected | Drifted Features Share | `daily_hours` PSI | Prediction Drift PSI | `enps_score` Missing Ratio | Mean `daily_hours` | Mean Predicted Churn Prob |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0324` | `0.000` (`0.0%`) | `5.28` | `0.0046` |
-| `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.1227` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0043` |
+| `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0070` | `0.000` (`0.0%`) | `5.28` | `0.0190` |
+| `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.0659` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0332` |
 
 ### Root-Cause Diagnosis & Remediation Plan
-1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn/LightGBM pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently shifting predictions (`positive_rate`: `0.19% -> 0.22%`, `prediction_proba` PSI = `0.1227`).
+1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently inflating predicted churn (`mean_proba`: `0.0190 -> 0.0332`, `positive_rate`: `1.71% -> 4.74%`, `prediction_proba` PSI = `0.0659` vs `0.0070` on `T1_normal`).
 2. **Root Causes Identified on `T2_drift`:**
    - **Severe Covariate Shift (`daily_hours` PSI = `4.4115`, mean `5.28 -> 7.40`, `+40%`):** Indicates either an operational overtime surge or an upstream timesheet unit/aggregation bug (e.g. duplicate entries not deduplicated before feature build).
    - **Upstream Data-Quality Regression (`enps_score` `15.0%` / `3,117` NULLs vs. `0.0%` baseline):** Indicates a broken pulse-survey ingestion or join pipeline dropping eNPS records.
