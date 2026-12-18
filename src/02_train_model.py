@@ -29,6 +29,7 @@ INTERVENTION_COST_EUR = 2_000.0
 THRESHOLD = INTERVENTION_COST_EUR / (INTERVENTION_COST_EUR + RETENTION_SAVINGS_EUR)
 # The label looks 30 days ahead, so train rows this close to the cutoff see validation outcomes.
 LABEL_HORIZON_DAYS = 30
+OUTREACH_COOLDOWN_DAYS = 30
 
 
 def temporal_split(entity_input, feast_repo, cutoff_date, embargo_days=LABEL_HORIZON_DAYS):
@@ -129,6 +130,34 @@ def _feature_importance(fitted, transform, x_valid, y_valid):
     return pd.Series(weights, index=feature_names).nlargest(15), xlabel
 
 
+def outreach_metrics(validation: pd.DataFrame, predictions: np.ndarray) -> dict[str, float]:
+    """Simulate contacts in date order and score each contact at the time it occurs."""
+    alerts = validation.loc[np.asarray(predictions) == 1, ["emp_id", "event_timestamp", TARGET]]
+    alerts = alerts.sort_values("event_timestamp")
+    cooldown = pd.Timedelta(days=OUTREACH_COOLDOWN_DAYS)
+    true_positives = 0
+    contacts = 0
+    for _, employee_alerts in alerts.groupby("emp_id", sort=False):
+        next_contact_at = None
+        for timestamp, outcome in employee_alerts[["event_timestamp", TARGET]].itertuples(
+            index=False, name=None
+        ):
+            if next_contact_at is not None and timestamp < next_contact_at:
+                continue
+            contacts += 1
+            true_positives += outcome == 1
+            next_contact_at = timestamp + cooldown
+
+    false_positives = contacts - true_positives
+    return {
+        "business_profit_eur": (
+            true_positives * RETENTION_SAVINGS_EUR - false_positives * INTERVENTION_COST_EUR
+        ),
+        "outreach_tp": true_positives,
+        "outreach_fp": false_positives,
+    }
+
+
 def experiment(name, estimator, train, valid, cutoff_date):
     import matplotlib.pyplot as plt
     import mlflow
@@ -151,14 +180,15 @@ def experiment(name, estimator, train, valid, cutoff_date):
         model.fit(train[FEATURES], train[TARGET])
         proba = model.predict_proba(x)[:, 1]
         pred = model.predict(x)
-        tp = int(((pred == 1) & (y == 1)).sum())
-        fp = int(((pred == 1) & (y == 0)).sum())
+        daily_tp = int(((pred == 1) & (y == 1)).sum())
+        daily_fp = int(((pred == 1) & (y == 0)).sum())
         metrics = {
             "roc_auc": roc_auc_score(y, proba),
             "f1": f1_score(y, pred),
-            "business_profit_eur": tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR,
-            "tp": tp,
-            "fp": fp,
+            "employee_day_profit_eur": (
+                daily_tp * RETENTION_SAVINGS_EUR - daily_fp * INTERVENTION_COST_EUR
+            ),
+            **outreach_metrics(valid, pred),
         }
         print(name, metrics)
         mlflow.log_params(
@@ -168,6 +198,7 @@ def experiment(name, estimator, train, valid, cutoff_date):
                 "cutoff_date": cutoff_date,
                 "train_last_day": str(train.event_timestamp.max().date()),
                 "threshold": THRESHOLD,
+                "outreach_cooldown_days": OUTREACH_COOLDOWN_DAYS,
                 "family": name,
             }
         )
@@ -224,9 +255,12 @@ def run(
         if exc.error_code != "RESOURCE_DOES_NOT_EXIST" and not is_missing_alias:
             raise
     else:
-        previous = client.get_run(current.run_id).data.metrics["business_profit_eur"]
+        incumbent = mlflow.sklearn.load_model(f"models:/{model_name}/{current.version}")
+        incumbent_predictions = incumbent.predict(valid[FEATURES])
+        previous = outreach_metrics(valid, incumbent_predictions)["business_profit_eur"]
+        print(f"Incumbent v{current.version} outreach profit: EUR {previous:,.0f}")
         if best["business_profit_eur"] <= previous:
-            print(f"Keeping version {current.version} with EUR {previous:,.0f}")
+            print(f"Keeping version {current.version}")
             return
     version = mlflow.register_model(best["uri"], model_name)
     client.set_registered_model_alias(model_name, champion_alias, version.version)

@@ -99,12 +99,13 @@ After completing `feature_repo/features.py` + `src/01_build_features.py` and run
 After completing `notebooks/sandbox.ipynb` + `src/02_train_model.py` and running `make train`:
 
 1. **Strict Temporal Split (`cutoff_date = 2026-05-15`):**
-   - **Train (`event_timestamp < 2026-05-15`):** `158,434` rows, **`2,246` positives (`1.42%`)** across `84` unique churned employees.
+   - **Train (`event_timestamp < 2026-04-15`):** `123,943` rows, **`1,509` positive rows** across `62` unique churned employees.
+   - **30-day label embargo** excludes the `34,491` rows from April 15 through May 14.
    - **Validation (`event_timestamp >= 2026-05-15`):** `52,617` rows, **`1,016` positives (`1.93%`)** across `50` unique churned employees.
-   - *Tip:* Because positive churn rate is imbalanced (~`1.5%`), check class weighting (`class_weight="balanced"` / `scale_pos_weight`) and probability threshold tuning for `business_profit_eur = (TP * 13_000) - (FP * 2_000)`.
    - *Tip:* Include `SimpleImputer(strategy="median")` inside your scikit-learn `Pipeline` so Milestone 3 does not crash when `T2` delivers `15%` `NULL` in `enps_score`.
 2. **MLflow UI (`http://localhost:5000`):**
-   - Experiment `corptech-employee-churn` has runs for at least 2 model families (e.g., Logistic Regression + LightGBM), each logging `roc_auc`, `f1`, `business_profit_eur`, feature-importance PNG artifact, and model `signature`.
+   - Experiment `corptech-employee-churn` logs `roc_auc`, `f1`, `business_profit_eur`, `outreach_tp`, `outreach_fp`, and `employee_day_profit_eur` alongside the feature-importance plot and model signature.
+   - For runs with `outreach_cooldown_days=30`, verify `business_profit_eur = (outreach_tp * 13_000) - (outreach_fp * 2_000)`. Each employee is eligible for another contact 30 days after the previous contact.
    - Registered model `corptech_employee_churn` has a version assigned the `@champion` alias.
 
 ---

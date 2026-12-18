@@ -72,6 +72,8 @@ make monitor
 
 *(On Windows without GNU `make`, substitute `.\scripts\run.ps1 -Task <task>`.)*
 
+After training, check `business_profit_eur` in MLflow for the simulated 30-day outreach policy. `employee_day_profit_eur` shows the daily comparison. When a champion exists, training rescores it on the current validation set.
+
 ---
 
 ## 4. Service Endpoints & Default Credentials
