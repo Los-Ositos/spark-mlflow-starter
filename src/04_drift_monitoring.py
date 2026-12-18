@@ -349,19 +349,38 @@ def score_reference(reference: pd.DataFrame, settings: Settings, version: str) -
     """Score the T0 employee-days using the same immutable version as the batch."""
     import mlflow
 
-    from feature_repo.features import OFFLINE_FEATURES_URI
+    from feature_repo.features import FEATURES, OFFLINE_FEATURES_URI
 
     mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
-    model = mlflow.sklearn.load_model(f"models:/{settings.mlflow_model_name}/{version}")
+    model_uri = f"models:/{settings.mlflow_model_name}/{version}"
+    pyfunc_model = mlflow.pyfunc.load_model(model_uri)
+
+    input_schema = getattr(
+        getattr(pyfunc_model, "metadata", None), "get_input_schema", lambda: None
+    )()
+    names = (
+        [col.name for col in input_schema.inputs if col.name]
+        if input_schema is not None
+        else list(FEATURES)
+    )
+
     keys = ["emp_id", "event_timestamp"]
-    names = list(model.feature_names_in_)
     offline = pd.read_parquet(
         OFFLINE_FEATURES_URI,
         columns=keys + names,
-        storage_options={"endpoint_url": settings.s3_endpoint_url},
+        storage_options={
+            "endpoint_url": settings.s3_endpoint_url,
+            "key": settings.aws_access_key_id,
+            "secret": settings.aws_secret_access_key,
+        },
     ).set_index(keys, verify_integrity=True)
     aligned = offline.loc[reference.set_index(keys).index]
-    return model.predict_proba(aligned[names])[:, 1]
+
+    native = getattr(getattr(pyfunc_model, "_model_impl", None), "sklearn_model", None)
+    if native is not None and hasattr(native, "predict_proba"):
+        return native.predict_proba(aligned[names])[:, 1]
+    sk_model = mlflow.sklearn.load_model(model_uri)
+    return sk_model.predict_proba(aligned[names])[:, 1]
 
 
 def run(
