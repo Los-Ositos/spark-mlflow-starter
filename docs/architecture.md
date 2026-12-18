@@ -47,21 +47,25 @@ flowchart LR
 
 ## 3. Experiment Comparison & Champion Promotion Policy (Milestone 2)
 
-Both candidate model families are explored in [`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) and productionized in [`src/02_train_model.py`](../src/02_train_model.py) using a strict chronological split (`cutoff_date = 2026-05-15`) over `211,051` Feast-joined rows:
-- **Train (`event_timestamp < 2026-05-15`):** `158,434` rows, `2,246` positives (`1.42%`)
-- **Validation (`event_timestamp >= 2026-05-15`):** `52,617` rows, `1,016` positives (`1.93%`)
-- **Label Embargo (30 days):** `churned_within_30d` looks 30 days ahead, so a train row from `2026-05-01` would already "know" departures that happen inside the validation window. `temporal_split()` therefore drops the 30 days before the cutoff from training (train uses `event_timestamp < 2026-04-15`, validation stays `>= 2026-05-15`; override with `--embargo-days`). *The row counts and metrics below come from the run before the embargo was added and must be refreshed with `make train`.*
+[`notebooks/sandbox.ipynb`](../notebooks/sandbox.ipynb) compares Logistic Regression and LightGBM. [`src/02_train_model.py`](../src/02_train_model.py) also evaluates the LightGBM contender and histogram gradient boosting. The default chronological split over `211,051` Feast-joined rows uses a May 15 validation cutoff and a 30-day label embargo.
+
+- **Training (`event_timestamp < 2026-04-15`)** contains `123,943` rows and `1,509` positive rows.
+- **Validation (`event_timestamp >= 2026-05-15`)** contains `52,617` rows and `1,016` positive rows across `50` employees.
+- **Label embargo** excludes the `34,491` rows from April 15 through May 14. Their 30-day labels can reach the validation period. `--embargo-days` controls the training split.
 - **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (`0.1333` break-even probability for retention intervention).
 
-| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
+The outreach simulation starts with no prior contacts. It processes alerts in timestamp order per employee and accepts a new contact once 30 days have elapsed since the last contact. Each accepted alert uses its own `churned_within_30d` label. `business_profit_eur` credits €13,000 for each true-positive contact and deducts €2,000 for each false-positive contact. MLflow logs `outreach_tp`, `outreach_fp`, and `outreach_cooldown_days` alongside the daily ROC-AUC and F1. `employee_day_profit_eur` records the historical daily calculation for comparison.
+
+The champion gate scores the registered incumbent on the same validation rows as the challengers and applies the same outreach policy. The best challenger replaces it only on a strict improvement in outreach profit. The first run with an empty registry assigns the best candidate to `@champion`.
+
+The prior model comparison used employee-day profit and preceded the training embargo. The figures below document those runs. Replaying v1 on the same validation rows with the 30-day outreach policy gives 14 true-positive contacts, 5 false-positive contacts, and €172,000 of modeled profit.
+
+| Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Employee-Day Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Logistic Regression (Baseline) | `2026-05-15` | `0.8559` | `0.1517` | `736,000` (`TP=114, FP=373`) | No |
 | LightGBM (Initial Champion `v1`) | `2026-05-15` | `0.8240` | `0.1669` | `1,127,000` (`TP=101, FP=93`) | Superseded |
 | HistGradientBoosting (Contender) | `2026-05-15` | `0.8111` | `0.1682` | `1,163,000` (`TP=99, FP=62`) | No |
 | **LightGBM_Contender (`n_estimators=150`)** | `2026-05-15` | `0.8166` | **`0.2524`** | **`1,898,000` (`TP=158, FP=78`)** | **Yes (`v3`)** |
-
-- **Promotion Gate Logic:** Candidate models are compared by validation `business_profit_eur = (TP * 13_000) - (FP * 2_000)`. `MlflowClient().get_model_version_by_alias("corptech_employee_churn", "champion")` checks for an existing `@champion`: if absent (`RESOURCE_DOES_NOT_EXIST`), the best candidate is registered and assigned `@champion`; if present, a challenger replaces `@champion` only when its `business_profit_eur` strictly exceeds the current champion's logged profit.
-- **Observed Gate Behaviour:** The first run registered LightGBM as `@champion` v1. A later re-run of `src/02_train_model.py` produced the same validation profit (`€1,127,000`), so the gate kept v1 instead of registering a new version (a tie is not a strict improvement).
 
 ---
 

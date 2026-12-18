@@ -70,6 +70,38 @@ def test_candidates_include_two_distinct_model_families() -> None:
     assert "HistGradientBoosting" in models
 
 
+def test_outreach_allows_contact_on_day_30_and_uses_that_days_label() -> None:
+    validation = pd.DataFrame(
+        {
+            "emp_id": ["A", "B", "A", "A", "A", "A"],
+            "event_timestamp": pd.to_datetime(
+                [
+                    "2026-03-31",
+                    "2026-03-02",
+                    "2026-03-30",
+                    "2026-03-01",
+                    "2026-04-01",
+                    "2026-02-28",
+                ],
+                utc=True,
+            ),
+            train_mod.TARGET: [1, 1, 1, 0, 0, 1],
+        },
+        index=[90, 91, 92, 93, 94, 95],
+    )
+
+    assert train_mod.outreach_metrics(validation, np.array([1, 1, 1, 1, 1, 0])) == {
+        "business_profit_eur": 24_000.0,
+        "outreach_tp": 2,
+        "outreach_fp": 1,
+    }
+    assert train_mod.outreach_metrics(validation, np.zeros(len(validation))) == {
+        "business_profit_eur": 0.0,
+        "outreach_tp": 0,
+        "outreach_fp": 0,
+    }
+
+
 def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> None:
     import mlflow
 
@@ -85,8 +117,8 @@ def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> No
     result = train_mod.experiment("LogisticRegression", lr, train_df, valid_df, cutoff)
 
     expected_profit = (
-        result["tp"] * train_mod.RETENTION_SAVINGS_EUR
-        - result["fp"] * train_mod.INTERVENTION_COST_EUR
+        result["outreach_tp"] * train_mod.RETENTION_SAVINGS_EUR
+        - result["outreach_fp"] * train_mod.INTERVENTION_COST_EUR
     )
     assert result["business_profit_eur"] == pytest.approx(expected_profit)
     assert 0.0 <= result["roc_auc"] <= 1.0
@@ -94,7 +126,9 @@ def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> No
 
     client = mlflow.MlflowClient()
     run = client.get_run(result["run_id"])
-    assert "business_profit_eur" in run.data.metrics
+    assert run.data.metrics["business_profit_eur"] == pytest.approx(expected_profit)
+    assert "employee_day_profit_eur" in run.data.metrics
+    assert run.data.params["outreach_cooldown_days"] == "30"
     assert "roc_auc" in run.data.metrics
     assert "f1" in run.data.metrics
     artifacts = [a.path for a in client.list_artifacts(result["run_id"])]
@@ -139,29 +173,36 @@ def test_promotion_gate_registers_first_champion_when_missing(tmp_path: Path) ->
     )
 
 
-def test_promotion_gate_keeps_existing_champion_if_not_beaten(tmp_path: Path) -> None:
+@pytest.mark.parametrize("challenger_profit", [12_000.0, 13_000.0, 14_000.0])
+def test_promotion_gate_rescores_existing_champion(
+    tmp_path: Path, challenger_profit: float
+) -> None:
     fake_client = MagicMock()
     fake_client.get_model_version_by_alias.return_value = SimpleNamespace(
         version="2", run_id="prev-run"
     )
     fake_client.get_run.return_value = SimpleNamespace(
-        data=SimpleNamespace(metrics={"business_profit_eur": 1_200_000.0})
+        data=SimpleNamespace(metrics={"business_profit_eur": 1_127_000.0})
     )
+    validation = _make_training_frame(n_rows=8).iloc[:2]
+    incumbent = MagicMock()
+    incumbent.predict.return_value = np.array([0, 1])
 
     with (
-        patch.object(train_mod, "temporal_split", return_value=(MagicMock(), MagicMock())),
+        patch.object(train_mod, "temporal_split", return_value=(MagicMock(), validation)),
         patch.object(train_mod, "candidates", return_value={"LR": object(), "LGBM": object()}),
         patch.object(
             train_mod,
             "experiment",
             side_effect=[
-                {"family": "LR", "business_profit_eur": 700_000.0, "uri": "models:/m1"},
-                {"family": "LGBM", "business_profit_eur": 1_127_000.0, "uri": "models:/m2"},
+                {"family": "LR", "business_profit_eur": 11_000.0, "uri": "models:/m1"},
+                {"family": "LGBM", "business_profit_eur": challenger_profit, "uri": "models:/m2"},
             ],
         ),
         patch("mlflow.set_tracking_uri"),
         patch("mlflow.set_experiment"),
-        patch("mlflow.register_model") as mock_reg,
+        patch("mlflow.sklearn.load_model", return_value=incumbent) as mock_load,
+        patch("mlflow.register_model", return_value=SimpleNamespace(version="3")) as mock_reg,
         patch("mlflow.MlflowClient", return_value=fake_client),
     ):
         train_mod.run(
@@ -173,5 +214,16 @@ def test_promotion_gate_keeps_existing_champion_if_not_beaten(tmp_path: Path) ->
             cutoff_date="2026-05-15",
         )
 
-    mock_reg.assert_not_called()
-    fake_client.set_registered_model_alias.assert_not_called()
+    mock_load.assert_called_once_with("models:/corptech_employee_churn/2")
+    pd.testing.assert_frame_equal(
+        incumbent.predict.call_args.args[0], validation[train_mod.FEATURES]
+    )
+    fake_client.get_run.assert_not_called()
+    if challenger_profit > 13_000.0:
+        mock_reg.assert_called_once_with("models:/m2", "corptech_employee_churn")
+        fake_client.set_registered_model_alias.assert_called_once_with(
+            "corptech_employee_churn", "champion", "3"
+        )
+    else:
+        mock_reg.assert_not_called()
+        fake_client.set_registered_model_alias.assert_not_called()
