@@ -203,9 +203,20 @@ def test_promotion_gate_registers_first_champion_when_missing(tmp_path: Path) ->
         patch.object(
             train_mod,
             "experiment",
+            # The sensitivity slice reverses the ranking. The required full split still wins.
             side_effect=[
-                {"family": "LR", "business_profit_eur": 500_000.0, "uri": "models:/m1"},
-                {"family": "LGBM", "business_profit_eur": 900_000.0, "uri": "models:/m2"},
+                {
+                    "family": "LR",
+                    "business_profit_eur": 500_000.0,
+                    "fully_observed_business_profit_eur": 150_000.0,
+                    "uri": "models:/m1",
+                },
+                {
+                    "family": "LGBM",
+                    "business_profit_eur": 900_000.0,
+                    "fully_observed_business_profit_eur": 20_000.0,
+                    "uri": "models:/m2",
+                },
             ],
         ),
         patch("mlflow.set_tracking_uri"),

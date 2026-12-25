@@ -54,13 +54,30 @@ flowchart LR
 - **Label embargo** excludes the `34,491` rows from April 15 through May 14. Their 30-day labels can reach the validation period. `--embargo-days` controls the training split.
 - **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (`0.1333` break-even probability for retention intervention).
 
-The label embargo protects the start of validation. At the other end, the R2 employee records stop on July 19. The final 12,177 validation rows (June 20 to June 30) have less than 30 days of follow-up. We keep the required May 15 to June 30 comparison for promotion and also evaluate the same predictions through June 19, when every label has a full observation window. This sensitivity check uses the last observed T1 date in the landing manifest. August is a shifted copy of July and adds no observed departures.
+The label embargo protects the start of validation. The landing data ends July 19, so the final 12,177 rows (June 20 to June 30) have fewer than 30 days of follow-up. We observed 220 positive labels there. The other 11,957 rows could still have departures beyond July 19. The simulated T2 batch adds no observed departures.
+
+We keep the assigned May 15 to June 30 window for promotion. We also evaluate the same fitted models and predictions on the 40,440 rows through June 19. These rows have a complete 30-day observation window and 796 positives. Training reads the T1 end from the landing manifest and logs this comparison separately in MLflow. The shorter window permits fewer contacts, so compare the model rankings and contact counts alongside the simulated totals.
 
 The outreach simulation starts with no prior contacts. It processes alerts in timestamp order per employee and accepts a new contact once 30 days have elapsed since the last contact. Each accepted alert uses its own `churned_within_30d` label. `business_profit_eur` credits €13,000 for each true-positive contact and deducts €2,000 for each false-positive contact. MLflow logs `outreach_tp`, `outreach_fp`, and `outreach_cooldown_days` alongside the daily ROC-AUC and F1. `employee_day_profit_eur` records the historical daily calculation for comparison.
 
 The champion gate scores the registered incumbent on the same validation rows as the challengers and applies the same outreach policy. The best challenger replaces it only on a strict improvement in outreach profit. When `@champion` is absent, training registers the best candidate and assigns the alias.
 
-The comparison below used the 30-day label embargo and the 30-day outreach cooldown policy. The uncalibrated LightGBM baseline produced no true-positive outreach contacts, while the regularized Logistic Regression contender (`C=0.05`, `class_weight={0: 1.0, 1: 1.5}`) earned the highest 30-day outreach profit (**€48,000**) and was promoted to **`@champion` (`v6`)**.
+We evaluated all four fitted candidates twice in the local R2 replay. Counts are true-positive and false-positive contacts after the cooldown. The regularized Logistic Regression contender led both candidate comparisons.
+
+| Candidate | Full validation (52,617 rows) | Complete follow-up (40,440 rows) |
+| :--- | ---: | ---: |
+| Logistic Regression | EUR 12,000 (4 TP, 20 FP) | EUR 12,000 (4 TP, 20 FP) |
+| LightGBM | EUR -18,000 (0 TP, 9 FP) | EUR -18,000 (0 TP, 9 FP) |
+| Calibrated LightGBM | EUR -11,000 (1 TP, 12 FP) | EUR -9,000 (1 TP, 11 FP) |
+| **Logistic Regression contender** | **EUR 48,000 (10 TP, 41 FP)** | **EUR 50,000 (10 TP, 40 FP)** |
+
+The shorter evaluation excludes one apparent false-positive contact for the leading candidate. Its ten true-positive contacts remain eligible. The EUR 2,000 difference reflects the shorter evaluation period. The eventual outcome for the excluded contact is unknown.
+
+### Registry history and promotion
+
+Registry versions are local to a deployment. On the refreshed local stack, the registered LightGBM v1 scored EUR 172,000 when rescored on the full split under the same contact policy. The gate kept v1. Its older run lacks the training embargo metadata, so the four-candidate comparison above covers only freshly trained models with the same training cutoff.
+
+The earlier v6 registry run documented below used the 30-day label embargo and the 30-day outreach cooldown policy. The uncalibrated LightGBM baseline produced no true-positive outreach contacts, while the regularized Logistic Regression contender (`C=0.05`, `class_weight={0: 1.0, 1: 1.5}`) earned the highest 30-day outreach profit (**€48,000**) and was promoted to **`@champion` (`v6`)**.
 
 | Model | Temporal Split Cutoff (30d Embargo) | Validation ROC-AUC | Validation F1 | Employee-Day Profit (EUR) | 30d Outreach Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -73,7 +90,7 @@ The comparison below used the 30-day label embargo and the 30-day outreach coold
 
 ## 4. Drift Monitoring, Alert Thresholds & Incident Diagnosis (Milestones 3–4)
 
-Batch inference reads only the five history columns needed to reproduce the Spark row windows. T1 uses T0. T2 uses both T0 and T1, with the most recent 29 observations per employee strictly before the batch start. The July 20 to July 31 gap contributes no fabricated observations. Identical history rows count once, conflicting employee/timestamp keys fail, and the output contains only target rows in their original order.
+Batch inference reads only the five history columns needed to reproduce the Spark row windows. T1 uses T0. T2 uses both T0 and T1, with the most recent 29 observations per employee strictly before the batch start. The July 20 to July 31 gap adds no rows. Identical history rows count once, conflicting employee/timestamp keys fail, and the output contains only target rows in their original order.
 
 ### Monitoring & Alerting Architecture
 - **Drift Engine:** Evidently AI `0.7.23` (`DataDriftPreset(method="psi")`, `ValueDrift(column="prediction_proba", method="psi")`, and `MissingValueCount(column="enps_score")`) in [`src/04_drift_monitoring.py`](../src/04_drift_monitoring.py). When `raw_T0_train.parquet` lacks `prediction_proba`, `04_drift_monitoring.py` automatically scores the Feast-aligned `T0` reference via `models:/corptech_employee_churn@champion` so prediction PSI is always evaluated consistently.
@@ -86,15 +103,29 @@ Batch inference reads only the five history columns needed to reproduce the Spar
 
 ### Observed End-to-End Batch Comparison (`T0` Reference vs. Scored `T1_normal` & `T2_drift`)
 
-*(Verified end-to-end on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v6 (`LogisticRegression_Contender`) and `--history` carry-forward rolling windows: `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
+*(Archived v6 run and Grafana screenshots, verified on the real 200-day R2 dataset using `models:/corptech_employee_churn@champion` v6 (`LogisticRegression_Contender`) and T1-only history for T2: `T0` = `211,051` rows, `T1` = `20,781` rows, `T2` = `20,781` rows.)*
 
 | Batch | Dataset Drift Detected | Drifted Features Share | `daily_hours` PSI | Prediction Drift PSI | `enps_score` Missing Ratio | Mean `daily_hours` | Mean Predicted Churn Prob |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `T1_normal` | `False` (`STABLE`) | `0.1250` (`12.50%`) | `0.0043` | `0.0049` | `0.000` (`0.0%`) | `5.28` | `0.0152` |
 | `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.0036` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0182` |
 
+### Local replay with both history files
+
+The local gate retained LightGBM v1 for this replay. The first August snapshot had 29 earlier observations for all 1,099 employees. For all 20,781 T2 rows, the scored hours average, billable ratio average and weekend work count matched an independent rolling calculation over T0, T1 and T2.
+
+| Batch | Flagged employee-days | Distinct employees flagged | Prediction PSI | Raw features drifting | eNPS missing | Grafana rules firing |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| T1 alone | 52 | 5 | 0.0328 | 2/16 | 0% | 0 |
+| T2 after T1 | 105 | 16 | 0.0632 | 3/16 | 15% | 2 |
+
+The T1 and T2 scores use the same registered version. Both prediction PSI values are below 0.20. The T2 daily-hours PSI of 4.4115 crosses the severe feature threshold of 0.25. The missing eNPS share crosses its independent 5% threshold. Grafana recorded both rules moving from normal to firing.
+
 ### Root-Cause Diagnosis & Remediation Plan
-1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently inflating predicted churn (`mean_proba`: `0.0152 -> 0.0182`, `positive_rate`: `1.07% -> 1.55%`, `+45%` flagged employee-days).
+
+The seeder deliberately multiplies T2 hours by 1.4 and removes 15% of eNPS responses. The incident hypotheses below describe how these two injected faults could arise in a real upstream feed. The positive rate counts employee-days, so one employee can contribute several flagged rows.
+
+1. **Why the archived v6 run completed on `T2_drift`:** The `@champion` sklearn pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently inflating predicted churn (`mean_proba`: `0.0152 -> 0.0182`, `positive_rate`: `1.07% -> 1.55%`, `+45%` flagged employee-days).
 2. **Root Causes Identified on `T2_drift`:**
    - **Severe Covariate Shift (`daily_hours` PSI = `4.4115`, mean `5.28 -> 7.40`, `+40%`):** Indicates either an operational overtime surge or an upstream timesheet unit/aggregation bug (e.g. duplicate entries not deduplicated before feature build).
    - **Upstream Data-Quality Regression (`enps_score` `15.0%` / `3,117` NULLs vs. `0.0%` baseline):** Indicates a broken pulse-survey ingestion or join pipeline dropping eNPS records.
