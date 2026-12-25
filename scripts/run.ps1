@@ -53,7 +53,7 @@ switch ($Task) {
             --input data/raw_T2_prod_drift.parquet `
             --output data/predictions_T2_drift.parquet `
             --batch-name T2_drift `
-            --history data/raw_T1_prod_normal.parquet
+            --history data/raw_T0_train.parquet --history data/raw_T1_prod_normal.parquet
     }
     "monitor" {
         docker compose exec -T spark-jupyter python src/04_drift_monitoring.py `

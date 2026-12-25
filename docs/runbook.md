@@ -74,6 +74,12 @@ make monitor
 
 After training, check `business_profit_eur` in MLflow for the simulated 30-day outreach policy. `employee_day_profit_eur` shows the daily comparison. When a champion exists, training rescores it on the current validation set.
 
+For the real 200-day dataset, compare the primary outreach profit with `fully_observed_business_profit_eur` in the same run. Training reads the observed T1 end from the adjacent `data/seed_manifest.json`. Keep that file with its T0 Parquet. Synthetic data and standalone files without a matching landing manifest skip the secondary check.
+
+Both inference runners pass T0 as history for T1. For T2 they repeat `--history` with T0 and T1 so the 30-row window spans both files. Use the same raw inputs that produced the training features.
+
+For a staged Grafana demo, start with a clean demo Pushgateway. Run the T1 command from the `monitor` target alone, wait for the next scrape and rule evaluation, and verify both rules are normal. Then run its T2 command and verify both rules fire. The provisioned rules take the maximum across batch groups, so a retained T2 sample can keep alerts firing during a T1 replay.
+
 ---
 
 ## 4. Service Endpoints & Default Credentials

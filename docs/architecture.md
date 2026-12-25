@@ -54,6 +54,8 @@ flowchart LR
 - **Label embargo** excludes the `34,491` rows from April 15 through May 14. Their 30-day labels can reach the validation period. `--embargo-days` controls the training split.
 - **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (`0.1333` break-even probability for retention intervention).
 
+The label embargo protects the start of validation. At the other end, the R2 employee records stop on July 19. The final 12,177 validation rows (June 20 to June 30) have less than 30 days of follow-up. We keep the required May 15 to June 30 comparison for promotion and also evaluate the same predictions through June 19, when every label has a full observation window. This sensitivity check uses the last observed T1 date in the landing manifest. August is a shifted copy of July and adds no observed departures.
+
 The outreach simulation starts with no prior contacts. It processes alerts in timestamp order per employee and accepts a new contact once 30 days have elapsed since the last contact. Each accepted alert uses its own `churned_within_30d` label. `business_profit_eur` credits €13,000 for each true-positive contact and deducts €2,000 for each false-positive contact. MLflow logs `outreach_tp`, `outreach_fp`, and `outreach_cooldown_days` alongside the daily ROC-AUC and F1. `employee_day_profit_eur` records the historical daily calculation for comparison.
 
 The champion gate scores the registered incumbent on the same validation rows as the challengers and applies the same outreach policy. The best challenger replaces it only on a strict improvement in outreach profit. When `@champion` is absent, training registers the best candidate and assigns the alias.
@@ -70,6 +72,8 @@ The comparison below used the 30-day label embargo and the 30-day outreach coold
 ---
 
 ## 4. Drift Monitoring, Alert Thresholds & Incident Diagnosis (Milestones 3–4)
+
+Batch inference reads only the five history columns needed to reproduce the Spark row windows. T1 uses T0. T2 uses both T0 and T1, with the most recent 29 observations per employee strictly before the batch start. The July 20 to July 31 gap contributes no fabricated observations. Identical history rows count once, conflicting employee/timestamp keys fail, and the output contains only target rows in their original order.
 
 ### Monitoring & Alerting Architecture
 - **Drift Engine:** Evidently AI `0.7.23` (`DataDriftPreset(method="psi")`, `ValueDrift(column="prediction_proba", method="psi")`, and `MissingValueCount(column="enps_score")`) in [`src/04_drift_monitoring.py`](../src/04_drift_monitoring.py). When `raw_T0_train.parquet` lacks `prediction_proba`, `04_drift_monitoring.py` automatically scores the Feast-aligned `T0` reference via `models:/corptech_employee_churn@champion` so prediction PSI is always evaluated consistently.
@@ -90,7 +94,7 @@ The comparison below used the 30-day label embargo and the 30-day outreach coold
 | `T2_drift` | `True` (`DRIFT ALERT`) | `0.1875` (`18.75%`) | `4.4115` | `0.0036` | `0.150` (`15.0%`, `3,117` NULLs) | `7.40` (`1.40x`) | `0.0182` |
 
 ### Root-Cause Diagnosis & Remediation Plan
-1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently inflating predicted churn (`mean_proba`: `0.0152 -> 0.0182`, `positive_rate`: `1.07% -> 1.55%`, `+45%` flagged employees).
+1. **Why `03_batch_inference.py` succeeds silently on `T2_drift`:** The `@champion` sklearn pipeline includes `SimpleImputer(strategy="median")` on numeric columns and accepts out-of-distribution `daily_hours` magnitudes (`+40%`). Batch scoring therefore exits `0` with `0` NaN predictions (`20,781` scored rows), while silently inflating predicted churn (`mean_proba`: `0.0152 -> 0.0182`, `positive_rate`: `1.07% -> 1.55%`, `+45%` flagged employee-days).
 2. **Root Causes Identified on `T2_drift`:**
    - **Severe Covariate Shift (`daily_hours` PSI = `4.4115`, mean `5.28 -> 7.40`, `+40%`):** Indicates either an operational overtime surge or an upstream timesheet unit/aggregation bug (e.g. duplicate entries not deduplicated before feature build).
    - **Upstream Data-Quality Regression (`enps_score` `15.0%` / `3,117` NULLs vs. `0.0%` baseline):** Indicates a broken pulse-survey ingestion or join pipeline dropping eNPS records.

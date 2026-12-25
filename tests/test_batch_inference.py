@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ast
 import importlib
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -203,3 +205,70 @@ def test_compute_rolling_features_carries_forward_prior_history() -> None:
     assert enriched.loc[0, "avg_daily_hours_7d"] == 5.0
     assert enriched.loc[0, "overtime_days_7d"] == 1.0
     assert enriched.loc[0, "weekend_work_days_30d"] == 1.0
+
+
+def test_t2_inference_uses_last_29_employee_rows_across_two_files(tmp_path: Path) -> None:
+    t0 = _make_batch_df(n_employees=1, n_days=15)
+    t0["event_timestamp"] -= pd.Timedelta(days=15)
+    t0["daily_hours"] = 8.0
+    t0["is_weekend_work"] = 1
+    t0["billable_ratio"] = 0.25
+    # T0 has a label that T1 lacks. Inference reads only the fields needed for windows.
+    t0["churned_within_30d"] = 1
+    t1 = _make_batch_df(n_employees=1, n_days=19)
+    t1["daily_hours"] = 4.0
+    t1["is_weekend_work"] = 0
+    t1["billable_ratio"] = 0.5
+    batch = _make_batch_df(n_employees=1, n_days=2)
+    batch["event_timestamp"] += pd.Timedelta(days=31)
+    batch["daily_hours"] = [10.0, 20.0]
+    batch["billable_ratio"] = 1.0
+    batch = batch.iloc[::-1].reset_index(drop=True)
+    t0_file, t1_file, batch_file = (tmp_path / name for name in ("t0.pq", "t1.pq", "batch.pq"))
+    t0.to_parquet(t0_file, index=False)
+    t1.to_parquet(t1_file, index=False)
+    batch.to_parquet(batch_file, index=False)
+    cli = [
+        "infer",
+        "--input",
+        str(batch_file),
+        "--output",
+        str(tmp_path / "out.parquet"),
+        "--batch-name",
+        "T2_drift",
+        "--history",
+        str(t1_file),
+        "--history",
+        str(t0_file),
+    ]
+    with (
+        patch.object(sys, "argv", cli),
+        patch.object(infer_mod.mlflow.pyfunc, "load_model"),
+        patch.object(infer_mod, "resolve_model_version", return_value="1"),
+        patch.object(infer_mod, "score_dataframe", return_value=(np.zeros(2), np.zeros(2))),
+    ):
+        args = infer_mod.parse_args()
+        scored = infer_mod.run(
+            args.input, args.output, args.batch_name, args.model_uri, args.history
+        )
+
+    assert scored["event_timestamp"].tolist() == batch["event_timestamp"].tolist()
+    assert "churned_within_30d" not in scored
+    first = scored.iloc[1]
+    assert first.avg_daily_hours_30d == pytest.approx((10 * 8 + 19 * 4 + 10) / 30)
+    assert first.avg_daily_hours_7d == pytest.approx((6 * 4 + 10) / 7)
+    assert first.avg_billable_ratio_30d == pytest.approx((10 * 0.25 + 19 * 0.5 + 1) / 30)
+    assert first.weekend_work_days_30d == 10
+    assert scored.iloc[0].weekend_work_days_30d == 9
+
+
+def test_history_discards_future_and_duplicate_rows_and_rejects_conflicting_keys() -> None:
+    raw = _make_batch_df(n_employees=1, n_days=3)
+    history = raw.iloc[[0, 0, 1, 2]].copy()
+    history["daily_hours"] = [4.0, 4.0, 20.0, 20.0]
+    batch = raw.iloc[[1]].copy()
+    result = infer_mod.compute_rolling_features(batch, history)
+    assert result.loc[0, "avg_daily_hours_30d"] == 5.5
+    history.iloc[0, history.columns.get_loc("daily_hours")] = 8.0
+    with pytest.raises(ValueError, match="Conflicting history"):
+        infer_mod.compute_rolling_features(batch, history)

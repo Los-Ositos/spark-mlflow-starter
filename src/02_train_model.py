@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from importlib.metadata import version
 from pathlib import Path
 
@@ -158,7 +159,40 @@ def outreach_metrics(validation: pd.DataFrame, predictions: np.ndarray) -> dict[
     }
 
 
-def experiment(name, estimator, train, valid, cutoff_date):
+def observed_through(entity_input: Path) -> str | None:
+    """Use the last observed T1 date in the course slice, never the shifted T2 copy."""
+    manifest_path = entity_input.with_name("seed_manifest.json")
+    if not manifest_path.is_file():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest["mode"] != "from_landing":
+        return None
+    splits = manifest["splits"]
+    if Path(splits["T0"]["path"].replace("\\", "/")).name != entity_input.name:
+        return None
+    end = splits["T1"]["end"]
+    return pd.Timestamp(end).date().isoformat() if end else None
+
+
+def fully_observed_metrics(valid, predictions, probabilities, outcomes_through):
+    """Check the same fitted model on rows with a complete 30-day outcome window."""
+    last_day = pd.to_datetime(outcomes_through, utc=True) - pd.Timedelta(days=LABEL_HORIZON_DAYS)
+    eligible = valid["event_timestamp"].dt.normalize().le(last_day).to_numpy()
+    observed = valid.loc[eligible]
+    metrics = {"fully_observed_rows": len(observed)}
+    if observed.empty:
+        return metrics
+    labels = observed[TARGET]
+    pred = predictions[eligible]
+    scores = outreach_metrics(observed, pred)
+    scores["f1"] = f1_score(labels, pred, zero_division=0)
+    if labels.nunique() == 2:
+        scores["roc_auc"] = roc_auc_score(labels, probabilities[eligible])
+    metrics.update({f"fully_observed_{key}": value for key, value in scores.items()})
+    return metrics
+
+
+def experiment(name, estimator, train, valid, cutoff_date, outcomes_through=None):
     import matplotlib.pyplot as plt
     import mlflow
     from mlflow.models import infer_signature
@@ -183,6 +217,7 @@ def experiment(name, estimator, train, valid, cutoff_date):
         daily_tp = int(((pred == 1) & (y == 1)).sum())
         daily_fp = int(((pred == 1) & (y == 0)).sum())
         metrics = {
+            "validation_rows": len(valid),
             "roc_auc": roc_auc_score(y, proba),
             "f1": f1_score(y, pred),
             "employee_day_profit_eur": (
@@ -190,6 +225,9 @@ def experiment(name, estimator, train, valid, cutoff_date):
             ),
             **outreach_metrics(valid, pred),
         }
+        if outcomes_through is not None:
+            metrics.update(fully_observed_metrics(valid, pred, proba, outcomes_through))
+            mlflow.log_param("outcomes_through", outcomes_through)
         print(name, metrics)
         mlflow.log_params(
             {
@@ -240,11 +278,16 @@ def run(
 
     mlflow.set_tracking_uri(Settings.from_env().mlflow_tracking_uri)
     mlflow.set_experiment(experiment_name)
+    outcomes_through = observed_through(entity_input)
     results = [
-        experiment(name, estimator, train, valid, cutoff_date)
+        experiment(name, estimator, train, valid, cutoff_date, outcomes_through)
         for name, estimator in candidates().items()
     ]
     best = max(results, key=lambda row: row["business_profit_eur"])
+    observed = [row for row in results if "fully_observed_business_profit_eur" in row]
+    if observed:
+        winner = max(observed, key=lambda row: row["fully_observed_business_profit_eur"])
+        print(f"Full leader: {best['family']}. Fully observed leader: {winner['family']}")
     client = MlflowClient()
     try:
         current = client.get_model_version_by_alias(model_name, champion_alias)

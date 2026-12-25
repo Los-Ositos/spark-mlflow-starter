@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -102,6 +103,51 @@ def test_outreach_allows_contact_on_day_30_and_uses_that_days_label() -> None:
     }
 
 
+def test_observation_end_uses_real_t1_and_ignores_shifted_t2(tmp_path: Path) -> None:
+    raw = tmp_path / "raw_T0_train.parquet"
+    assert train_mod.observed_through(raw) is None
+    manifest = {
+        "mode": "from_landing",
+        "splits": {
+            "T0": {"path": "data/raw_T0_train.parquet"},
+            "T1": {"end": "2026-07-19T00:00:00+00:00"},
+            "T2": {"end": "2026-08-19T00:00:00+00:00"},
+        },
+    }
+    path = tmp_path / "seed_manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert train_mod.observed_through(raw) == "2026-07-19"
+    assert train_mod.observed_through(tmp_path / "other.parquet") is None
+    manifest["mode"] = "synthetic"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert train_mod.observed_through(raw) is None
+
+
+def test_fully_observed_metrics_include_last_mature_day_and_exclude_partial_labels() -> None:
+    valid = pd.DataFrame(
+        {
+            "emp_id": ["A", "B", "C", "D"],
+            "event_timestamp": pd.to_datetime(
+                ["2026-06-20", "2026-06-19", "2026-06-18", "2026-06-30"], utc=True
+            ),
+            train_mod.TARGET: [1, 0, 1, 0],
+        },
+        index=[13, 9, 6, 8],
+    )
+    pred = np.ones(4, dtype=int)
+    proba = np.array([0.3, 0.4, 0.8, 0.9])
+    metrics = train_mod.fully_observed_metrics(valid, pred, proba, "2026-07-19")
+    assert metrics["fully_observed_rows"] == 2
+    assert metrics["fully_observed_outreach_tp"] == 1
+    assert metrics["fully_observed_outreach_fp"] == 1
+    assert metrics["fully_observed_business_profit_eur"] == 11_000
+    assert metrics["fully_observed_roc_auc"] == 1.0
+    assert metrics["fully_observed_f1"] == pytest.approx(2 / 3)
+    assert train_mod.fully_observed_metrics(valid, pred, proba, "2026-06-01") == {
+        "fully_observed_rows": 0
+    }
+
+
 def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> None:
     import mlflow
 
@@ -114,7 +160,9 @@ def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> No
     train_df, valid_df = df[before], df[~before]
 
     lr = train_mod.candidates()["LogisticRegression"]
-    result = train_mod.experiment("LogisticRegression", lr, train_df, valid_df, cutoff)
+    result = train_mod.experiment(
+        "LogisticRegression", lr, train_df, valid_df, cutoff, outcomes_through="2026-07-19"
+    )
 
     expected_profit = (
         result["outreach_tp"] * train_mod.RETENTION_SAVINGS_EUR
@@ -127,6 +175,13 @@ def test_experiment_logs_metrics_profit_plot_and_signature(tmp_path: Path) -> No
     client = mlflow.MlflowClient()
     run = client.get_run(result["run_id"])
     assert run.data.metrics["business_profit_eur"] == pytest.approx(expected_profit)
+    assert run.data.params["outcomes_through"] == "2026-07-19"
+    expected_rows = (valid_df["event_timestamp"] <= pd.Timestamp("2026-06-19", tz="UTC")).sum()
+    assert run.data.metrics["fully_observed_rows"] == expected_rows
+    assert (
+        run.data.metrics["fully_observed_business_profit_eur"]
+        == result["fully_observed_business_profit_eur"]
+    )
     assert "employee_day_profit_eur" in run.data.metrics
     assert run.data.params["outreach_cooldown_days"] == "30"
     assert "roc_auc" in run.data.metrics
