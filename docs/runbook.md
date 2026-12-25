@@ -74,6 +74,19 @@ make monitor
 
 After training, check `business_profit_eur` in MLflow for the simulated 30-day outreach policy. `employee_day_profit_eur` shows the daily comparison. When a champion exists, training rescores it on the current validation set.
 
+For the real 200-day dataset, compare the primary outreach profit with `fully_observed_business_profit_eur` in the same run. Training reads the observed T1 end from the adjacent `data/seed_manifest.json`. Keep that file with its T0 Parquet. Synthetic data and standalone files without a matching landing manifest skip the secondary check.
+
+Model version numbers depend on the local MLflow registry. Note the champion version and model family after the gate runs, then verify both prediction files and both Postgres records use that version. A high-scoring older incumbent can remain champion even when the new comparison is complete. Check `train_last_day` and `outreach_cooldown_days` on the runs before comparing historical profits.
+
+Both inference runners pass T0 as history for T1. For T2 they repeat `--history` with T0 and T1 so the 30-row window spans both files. Use the same raw inputs that produced the training features.
+
+For a staged Grafana demo, start with a clean demo Pushgateway. Run the T1 command and wait for both rules to show normal. Then run the T2 command and verify both rules fire. Allow at least 15 seconds for each scrape and evaluation. The rules use the maximum across batch groups, so a retained T2 sample can keep alerts firing during a T1 replay.
+
+```bash
+docker compose exec -T spark-jupyter python src/04_drift_monitoring.py --reference data/raw_T0_train.parquet --current data/predictions_T1_normal.parquet --batch-name T1_normal
+docker compose exec -T spark-jupyter python src/04_drift_monitoring.py --reference data/raw_T0_train.parquet --current data/predictions_T2_drift.parquet --batch-name T2_drift
+```
+
 ---
 
 ## 4. Service Endpoints & Default Credentials

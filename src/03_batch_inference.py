@@ -57,6 +57,9 @@ DEFAULT_INFERENCE_FEATURES: tuple[str, ...] = (
 )
 
 
+HISTORY_COLUMNS = ["emp_id", "event_timestamp", "daily_hours", "is_weekend_work", "billable_ratio"]
+
+
 def compute_rolling_features(
     df: pd.DataFrame,
     history_df: pd.DataFrame | None = None,
@@ -75,18 +78,12 @@ def compute_rolling_features(
 
     if history_df is not None and not history_df.empty and not enriched.empty:
         batch_start = enriched["event_timestamp"].min()
-        history_cols = [
-            col
-            for col in (
-                "emp_id",
-                "event_timestamp",
-                "daily_hours",
-                "is_weekend_work",
-                "billable_ratio",
-            )
-            if col in history_df.columns
-        ]
-        prior = history_df.loc[history_df["event_timestamp"] < batch_start, history_cols].copy()
+        prior = history_df.loc[history_df["event_timestamp"] < batch_start, HISTORY_COLUMNS]
+        prior = prior.drop_duplicates().sort_values(["emp_id", "event_timestamp"])
+        if prior.duplicated(["emp_id", "event_timestamp"]).any():
+            raise ValueError("Conflicting history for the same employee and timestamp")
+        # Spark uses the last 30 observations, including the target row, even across date gaps.
+        prior = prior.groupby("emp_id", sort=False).tail(29).copy()
         if not prior.empty:
             prior["_orig_order"] = -1
             prior["_is_target_batch"] = False
@@ -254,7 +251,7 @@ def run(
     output_path: Path,
     batch_name: str,
     model_uri: str,
-    history_path: Path | None = None,
+    history_path: Path | list[Path] | None = None,
 ) -> pd.DataFrame:
     """Score a production batch using the @champion model from MLflow Registry."""
     settings = Settings.from_env()
@@ -262,7 +259,12 @@ def run(
 
     LOGGER.info("Reading batch %s from %s", batch_name, input_path)
     raw_df = pd.read_parquet(input_path)
-    history_df = pd.read_parquet(history_path) if history_path is not None else None
+    history_df = None
+    if history_path:
+        paths = history_path if isinstance(history_path, list) else [history_path]
+        history_df = pd.concat(
+            [pd.read_parquet(path, columns=HISTORY_COLUMNS) for path in paths], ignore_index=True
+        )
     enriched_df = compute_rolling_features(raw_df, history_df=history_df)
 
     LOGGER.info("Loading model strictly from MLflow Registry URI: %s", model_uri)
@@ -323,8 +325,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--history",
         type=Path,
+        action="append",
         default=None,
-        help="Optional prior-period Parquet to warm up 7d/30d rolling windows.",
+        help="Repeat for each earlier Parquet supplying the last 29 observations per employee.",
     )
     return parser.parse_args()
 

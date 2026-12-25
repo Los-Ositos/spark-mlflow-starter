@@ -106,6 +106,7 @@ After completing `notebooks/sandbox.ipynb` + `src/02_train_model.py` and running
 2. **MLflow UI (`http://localhost:5000`):**
    - Experiment `corptech-employee-churn` logs `roc_auc`, `f1`, `business_profit_eur`, `outreach_tp`, `outreach_fp`, and `employee_day_profit_eur` alongside the feature-importance plot and model signature.
    - For runs with `outreach_cooldown_days=30`, verify `business_profit_eur = (outreach_tp * 13_000) - (outreach_fp * 2_000)`. Each employee is eligible for another contact 30 days after the previous contact.
+   - With R2 data ending July 19, check `outcomes_through=2026-07-19`, `validation_rows=52617`, and `fully_observed_rows=40440`. Compare `fully_observed_business_profit_eur` with the full-window result using the same fitted pipeline.
    - Registered model `corptech_employee_churn` has a version assigned the `@champion` alias.
 
 ---
@@ -114,6 +115,7 @@ After completing `notebooks/sandbox.ipynb` + `src/02_train_model.py` and running
 
 After completing `src/03_batch_inference.py` and running `make infer`:
 
+- Verify that the first T2 score per employee uses up to 29 earlier observations. On the 200-day slice, a continuously active employee contributes 10 rows from T0 and 19 from T1 to the first 30-row window.
 - Verify `src/03_batch_inference.py` imports **nothing** from `src/02_train_model.py` and loads strictly `models:/corptech_employee_churn@champion`.
 - Verify both prediction files exist and match row counts:
   - `data/predictions_T1_normal.parquet`: **`20,781`** rows, includes `emp_id`, `event_timestamp`, monitored input features, `prediction` (`0`/`1`), `prediction_proba` (`0.0 <= p <= 1.0`), `0` NaNs in predictions.
@@ -129,7 +131,8 @@ After completing `src/04_drift_monitoring.py` and running `make monitor`:
 | :--- | :--- | :--- |
 | **`daily_hours` PSI** *(vs `T0`)* | **`~0.0043`** *(stable)* | **`~4.4115`** *(severe covariate shift)* |
 | **`enps_score` missing share** | **`0.00` (`0.0%`)** | **`0.15` (`15.0%`, `3,117` NULLs)** |
-| **Feature drift count / share** *(raw 16 cols)* | `2` / `0.125` *(natural calendar growth in `months_since_promotion` & `tenure_years`)* | `3+` / `>= 0.188` *(+ `daily_hours` & `prediction_proba`)* |
+| **Feature drift count / share** *(raw 16 cols)* | `2` / `0.125` *(natural calendar growth in `months_since_promotion` & `tenure_years`)* | `3` / `0.1875` (18.75%, adds `daily_hours`) |
+| **Prediction PSI** *(model-specific, measured separately)* | Below the `0.20` threshold | Below `0.20`. The severe shift in `daily_hours` triggers the dataset alert. |
 | **Grafana Dashboard (`:3000`)** | Status **`STABLE`**; zero firing alerts | **`Dataset Drift Detected`** & **`Upstream eNPS Missing Values Spike`** (`> 5%`) **`FIRING`** |
 | **HTML Reports (`./reports/`)** | `reports/drift_T1_normal.html` present | `reports/drift_T2_drift.html` present |
 
