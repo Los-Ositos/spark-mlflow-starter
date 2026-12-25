@@ -1,15 +1,32 @@
-# CorpTech Employee Churn — Spark & MLOps Stack (Starter)
+# CorpTech Employee Churn — 30-Day Retention Pilot
 
-Student starter repository for the **End-to-End MLOps with Apache Spark, Feast, MLflow, Evidently, Prometheus & Grafana** course project. This project extends the **CorpTech Consulting Employee Churn** domain from [`spark-lakehouse-starter`](https://github.com/smoothgrinder/spark-lakehouse-starter) into a full production ML lifecycle.
+**Recommendation: test regularized logistic regression in a controlled HR pilot.** The model estimates which employees may leave in the next 30 days. HR can use those estimates to prioritize voluntary retention conversations, with at least 30 days between contacts for the same employee.
 
-- **Assignment Specification:** [`docs/STUDENT_ASSIGNMENT.md`](./docs/STUDENT_ASSIGNMENT.md)
-- **Sanity Checks & Checkpoints:** [`docs/SANITY_CHECKS.md`](./docs/SANITY_CHECKS.md)
-- **Architecture Design Template (Student Deliverable):** [`docs/architecture.md`](./docs/architecture.md)
-- **Operations Runbook (Student Deliverable):** [`docs/runbook.md`](./docs/runbook.md)
+## Would the pilot pay for itself?
+
+The leading model among four newly trained candidates proposed **51 contacts** in the May 15 to June 30 validation period. Ten were followed by a recorded departure within 30 days. At €2,000 per contact, outreach would cost **€102,000**. Each prevented departure saves an assumed €15,000 in replacement costs.
+
+| Departures prevented by outreach | Simulated net value |
+| ---: | ---: |
+| 5 of 10 | -€27,000 |
+| **7 of 10** | **+€3,000** |
+| 10 of 10 (assignment assumption) | +€48,000 |
+
+**Breaking even requires preventing at least seven departures.** Historical predictions tell us who left. A pilot comparing outreach with usual HR support would show how many departures the intervention actually prevents.
+
+The same candidate led on rows with complete 30-day follow-up, with €50,000 in simulated profit. The local MLflow registry retained its older LightGBM v1. The archived Grafana screenshots come from a separate registry where logistic regression became v6.
+
+## Review the project
+
+- [Compare the four models and see how promotion works](docs/architecture.md#registry-history-and-promotion) · [Open the executed notebook](notebooks/sandbox.ipynb).
+- [Inspect the Grafana screenshots](docs/architecture.md#grafana-dashboard-screenshots). T1 was stable. Both T2 alerts fired after the simulated hours and survey faults. HR should hold the affected list until the data owner clears the corrected batch and both alerts resolve. [See when HR should pause outreach](docs/runbook.md#when-to-pause-outreach).
+- [Run the pipeline](docs/runbook.md) · [Check expected results](docs/SANITY_CHECKS.md) · [Read the assignment and grading rubric](docs/STUDENT_ASSIGNMENT.md).
 
 ---
 
 ## Local Stack Architecture
+
+The pipeline computes rolling features in Spark, trains and registers models in MLflow, scores two employee batches and alerts the team when input data deteriorates. [Follow the data through all four stages](docs/architecture.md#1-end-to-end-system-architecture).
 
 | Component | Technology | Purpose | Local URL / Port |
 | :--- | :--- | :--- | :--- |
@@ -55,7 +72,7 @@ spark-mlflow-starter/
 │   ├── 03_batch_inference.py     # Milestone 3: Decoupled inference via models:/...@champion
 │   └── 04_drift_monitoring.py    # Milestone 4: Evidently AI -> Pushgateway & Postgres
 ├── notebooks/
-│   └── sandbox.ipynb             # Starter notebook for Milestone 2 experimentation
+│   └── sandbox.ipynb             # Executed Logistic Regression and LightGBM comparison
 ├── tests/
 │   ├── test_download_data.py     # Verifies R2 manifest download, SHA-256 & endpoint overrides
 │   ├── test_seed_data.py         # Verifies T0/T1/T2 schemas, split boundaries, and drift injection
@@ -107,13 +124,13 @@ This writes three Parquet files into `./data/`:
 - `data/raw_T1_prod_normal.parquet` — Month 7 (`2026-07-01` – `2026-07-31`, or `2026-07-01` – `2026-07-19` on the 200-day student R2 slice), unlabeled normal production batch.
 - `data/raw_T2_prod_drift.parquet` — Month 8 (`2026-08-01` – `2026-08-31`, derived from `T1` shifted `+31d` when August partitions are absent), unlabeled production batch exhibiting +40% `daily_hours` shift and 15% `NULL` `enps_score`.
 
-### 3. Complete Milestones 1–4
+### 3. Run the four pipeline stages
 1. **Milestone 1 (`feature_repo/features.py` + `src/01_build_features.py`):** Compute rolling 7d/30d PySpark features, apply Feast definitions, materialize to MinIO & Redis, and verify point-in-time joins.
-2. **Milestone 2 (`notebooks/sandbox.ipynb` + `src/02_train_model.py`):** Compare Logistic Regression vs. LightGBM on a strict temporal split, log metrics/plots/signature to MLflow, and promote `@champion`.
+2. **Milestone 2 (`notebooks/sandbox.ipynb` + `src/02_train_model.py`):** Compare Logistic Regression vs. LightGBM on a strict temporal split, log metrics/plots/signature to MLflow, and promote a candidate only if it beats the current `@champion` or no champion exists.
 3. **Milestone 3 (`src/03_batch_inference.py`):** Load `models:/corptech_employee_churn@champion` and score `T1` and `T2`.
 4. **Milestone 4 (`src/04_drift_monitoring.py`):** Run Evidently AI against `T0` vs `T1` and `T0` vs `T2`, export HTML reports, push metrics to Prometheus Pushgateway + Postgres, and inspect the Grafana dashboard & alerts (`http://localhost:3000`).
 
-### 4. Run Starter Tests & Lint
+### 4. Run Tests & Lint
 ```bash
 make test        # PowerShell: .\scripts\run.ps1 -Task test
 make lint        # PowerShell: .\scripts\run.ps1 -Task lint
