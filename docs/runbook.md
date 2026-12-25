@@ -1,6 +1,6 @@
 # Operations Runbook
 
-> **Instructions:** Keep this runbook updated with verified commands, troubleshooting notes, and port/credential references for operating the local MLOps stack.
+Use this guide to start the local stack, reproduce the model comparison, and verify drift alerts before releasing a batch to HR.
 
 ---
 
@@ -86,6 +86,19 @@ For a staged Grafana demo, start with a clean demo Pushgateway. Run the T1 comma
 docker compose exec -T spark-jupyter python src/04_drift_monitoring.py --reference data/raw_T0_train.parquet --current data/predictions_T1_normal.parquet --batch-name T1_normal
 docker compose exec -T spark-jupyter python src/04_drift_monitoring.py --reference data/raw_T0_train.parquet --current data/predictions_T2_drift.parquet --batch-name T2_drift
 ```
+### When to pause outreach
+
+This is a manual release decision. The pipeline can still write predictions and reports for a batch that fails the quality checks.
+
+| Batch condition | Owner and action |
+| :--- | :--- |
+| T1 is stable and both rules are normal | HR Operations may review the list for the approved pilot and apply the 30-day contact limit. |
+| Either rule fires, a rule has no data, or the latest batch is missing | HR Operations holds the list. The MLOps operator records the batch, model version and report path and alerts Data Engineering. |
+| Data Engineering has corrected the feed | The operator rescores the affected batch with the same model version and republishes monitoring under the same batch name. Check the latest Postgres record, the dashboard and both alert rules. |
+| Both rules are normal and the data owner has verified the corrected batch | HR Operations can release the corrected list. If the shift reflects a real change in working patterns, keep outreach paused until HR and the model owner assess the change. |
+
+In the T2 exercise, daily hours rose 40% and 15% of eNPS responses went missing. Check timesheet units, duplicate entries and survey joins first. [See the measured shifts and diagnosis](architecture.md#root-cause-diagnosis--remediation-plan).
+
 
 ---
 

@@ -52,7 +52,7 @@ flowchart LR
 - **Training (`event_timestamp < 2026-04-15`)** contains `123,943` rows and `1,509` positive rows.
 - **Validation (`event_timestamp >= 2026-05-15`)** contains `52,617` rows and `1,016` positive rows across `50` employees.
 - **Label embargo** excludes the `34,491` rows from April 15 through May 14. Their 30-day labels can reach the validation period. `--embargo-days` controls the training split.
-- **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (`0.1333` break-even probability for retention intervention).
+- **Preprocessing & Imputation:** `ColumnTransformer` with `SimpleImputer(strategy="median")` + `StandardScaler()` for numeric features and `OneHotEncoder(handle_unknown="ignore")` for categorical features, wrapped with `FixedThresholdClassifier(threshold=2000/15000)` (a fixed score cutoff of `0.1333` derived from the course costs).
 
 The label embargo protects the start of validation. The landing data ends July 19, so the final 12,177 rows (June 20 to June 30) have fewer than 30 days of follow-up. We observed 220 positive labels there. The other 11,957 rows could still have departures beyond July 19. The simulated T2 batch adds no observed departures.
 
@@ -73,11 +73,21 @@ We evaluated all four fitted candidates twice in the local R2 replay. Counts are
 
 The shorter evaluation excludes one apparent false-positive contact for the leading candidate. Its ten true-positive contacts remain eligible. The EUR 2,000 difference reflects the shorter evaluation period. The eventual outcome for the excluded contact is unknown.
 
+### Retention economics and pilot design
+
+The regularized Logistic Regression contender generated 51 eligible contacts. The course formula gives **€48,000** from 10 true positives and 41 false positives. Equivalently, 51 interventions cost €102,000 and preventing all ten recorded departures avoids €150,000 in replacement costs. A correct churn prediction alone cannot establish that outreach would have changed the outcome.
+
+The number of prevented departures needed to cover the cost is €102,000 / €15,000 = 6.8, or **seven departures**. If outreach prevents five, the shortfall is €27,000. These scenarios use the [assignment's cost assumptions](STUDENT_ASSIGNMENT.md).
+
+For a pilot, HR should randomly assign eligible employees to receive a retention offer or usual support and keep each employee in the same group throughout the study. Apply the 30-day cooldown and wait for complete follow-up. Compare departure rates between groups, estimate how many departures the offers prevented, and subtract the cost of all offers made. Expand only if the measured benefit covers costs and the sample is large enough to support that conclusion.
+
 ### Registry history and promotion
 
-Registry versions are local to a deployment. On the refreshed local stack, the registered LightGBM v1 scored EUR 172,000 when rescored on the full split under the same contact policy. The gate kept v1. Its older run lacks the training embargo metadata, so the four-candidate comparison above covers only freshly trained models with the same training cutoff.
+**Pilot candidate.** Regularized Logistic Regression led the four newly trained candidates under the same chronological split and 30-day label embargo. Its outreach profit ranked first in both evaluation windows.
 
-The earlier v6 registry run documented below used the 30-day label embargo and the 30-day outreach cooldown policy. The uncalibrated LightGBM baseline produced no true-positive outreach contacts, while the regularized Logistic Regression contender (`C=0.05`, `class_weight={0: 1.0, 1: 1.5}`) earned the highest 30-day outreach profit (**€48,000**) and was promoted to **`@champion` (`v6`)**.
+**Local replay.** The gate retained LightGBM v1. It scored €172,000 on the full validation window under the same outreach rules. Its original training run lacks the metadata needed to verify the embargo, so that figure cannot establish a fair training comparison. Before using it for an HR decision, verify its training dates or retrain its configuration with the same embargo.
+
+**Archived demo.** A separate registry promoted the regularized Logistic Regression contender to v6. The table and Grafana screenshots below document that deployment. Both deployments load the model through the same registry alias. The version number depends on the registry's history.
 
 | Model | Temporal Split Cutoff (30d Embargo) | Validation ROC-AUC | Validation F1 | Employee-Day Profit (EUR) | 30d Outreach Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -129,10 +139,10 @@ The seeder deliberately multiplies T2 hours by 1.4 and removes 15% of eNPS respo
 2. **Root Causes Identified on `T2_drift`:**
    - **Severe Covariate Shift (`daily_hours` PSI = `4.4115`, mean `5.28 -> 7.40`, `+40%`):** Indicates either an operational overtime surge or an upstream timesheet unit/aggregation bug (e.g. duplicate entries not deduplicated before feature build).
    - **Upstream Data-Quality Regression (`enps_score` `15.0%` / `3,117` NULLs vs. `0.0%` baseline):** Indicates a broken pulse-survey ingestion or join pipeline dropping eNPS records.
-3. **Recommended Remediation Steps:**
-   - **Do NOT immediately retrain on `T2_drift`:** Retraining on corrupted `enps_score` NULLs or buggy timesheet hours would bake upstream data defects into the production model.
-   - **Add an upstream Data Quality (DQ) gate** before batch inference to quarantine batches with `enps_score` NULL ratio `> 5%` or `daily_hours` PSI `> 0.25` and alert Data Engineering.
-   - **Triage upstream pipelines first:** Verify timesheet deduplication and survey ETL ingestion; only schedule retraining (and evaluate a new `@champion` via Milestone 2) once upstream data integrity is restored and any genuine shift is confirmed.
+3. **Business response to T2**
+   - **HR Operations** holds the affected outreach list. Both alerts fired even though scoring completed and prediction PSI stayed below 0.20.
+   - **Data Engineering** checks timesheet units, duplicate entries and survey joins against the source. If the hours increase reflects genuine overtime, HR and the model owner should review the changed working conditions before considering retraining.
+   - **The MLOps operator** rescores corrected inputs with the recorded model version, reruns monitoring and checks the audit row. HR releases the list only after both rules return to normal and the data owner signs off. The [runbook](runbook.md#when-to-pause-outreach) describes this manual decision.
 
 ### Grafana Dashboard Screenshots
 
